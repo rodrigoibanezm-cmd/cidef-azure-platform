@@ -64,3 +64,26 @@ export function blobSource(file) {
   return { provider: 'azure-blob', container: sourceContext().container.containerName,
     key: file.Key, etag: file.ETag, lastModified: file.LastModified, size: file.size };
 }
+
+// Select the highest complete numbered pair, never fall back to daily files.
+export async function inspectIntraday(container,date) {
+  if(!validDate(date))throw Error('Source date must be valid YYYY-MM-DD');
+  const day=date.replaceAll('-','_'), prefixes=SOURCE_PREFIXES.slice(1,3), sets=[];
+  for(const prefix of prefixes){
+    const base=prefix+day+'_', numbers=new Set();
+    for await(const blob of container.listBlobsFlat({prefix:base})){
+      const match=blob.name.slice(base.length).match(/^([1-9][0-9]*)\\.xlsx$/);
+      if(match&&Number.isSafeInteger(Number(match[1])))numbers.add(Number(match[1]));
+    }
+    sets.push(numbers);
+  }
+  const sequence=Math.max(0,...[...sets[0]].filter(n=>sets[1].has(n)));
+  if(!sequence)throw Error('No complete intraday SALES pair for '+date);
+  const files=[];
+  for(const prefix of prefixes){
+    const Key=prefix+day+'_'+sequence+'.xlsx',p=await container.getBlobClient(Key).getProperties();
+    if(!p.etag||!p.contentLength)throw Error('Empty/unversioned intraday source: '+Key);
+    files.push({Key,ETag:p.etag,LastModified:p.lastModified,size:p.contentLength,prefix});
+  }
+  return {files,sequence};
+}

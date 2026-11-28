@@ -9,6 +9,7 @@ export function requestedDates(argv) {
   const { values } = parseArgs({ args: argv, options: {
     dates: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' },
     'raw-only': { type: 'boolean', default: false },
+    intraday: {type:'boolean',default:false},
   } });
   if (values.dates && !values.from && !values.to) return values.dates.split(',');
   if (!values.dates && validDate(values.from) && validDate(values.to) && values.from <= values.to) {
@@ -23,14 +24,15 @@ export function requestedDates(argv) {
 
 export async function main(argv = process.argv.slice(2)) {
   const dates = requestedDates(argv);
-  const rawOnly = argv.includes('--raw-only');
+  const intraday=argv.includes('--intraday');
+  const rawOnly = argv.includes('--raw-only')||intraday;
   const url = process.env.AZURE_DATABASE_URL;
   if (!url || !new URL(url).hostname.endsWith('.postgres.database.azure.com')) {
     throw new Error('AZURE_DATABASE_URL must point to PostgreSQL Azure; no database fallback');
   }
   let refreshed;
   try {
-    refreshed = await (rawOnly ? runSalesRawRefresh : runSalesRefresh)({ dates, log: entry => console.log(JSON.stringify(entry)) });
+    refreshed = await (rawOnly ? runSalesRawRefresh : runSalesRefresh)({ dates, intraday, log: entry => console.log(JSON.stringify(entry)) });
   } finally {
     await closeAzurePool();
   }

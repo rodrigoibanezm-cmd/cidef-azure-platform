@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
 import { runSalesRefresh, runSalesRawRefresh, captureRawVinDelta, normalizeDates } from '../src/loaders/sales/refresh.js';
 import { requestedDates } from '../scripts/refresh-sales-sources-azure.js';
-import { downloadBlobObject, inspectDay, SOURCE_PREFIXES, withSourceContext } from '../src/loaders/sales/source-io.js';
+import { downloadBlobObject, inspectDay, inspectIntraday, SOURCE_PREFIXES, withSourceContext } from '../src/loaders/sales/source-io.js';
 import { parseCreditNoteSnapshot, snapshotDateFromKey } from '../src/loaders/sales/import-notas-credito.js';
 import { refreshVehiculoCanonicoV01 } from '../lib/canonical/refresh-vehiculo-canonico-v01.js';
 
@@ -344,4 +344,14 @@ test('scoped canonical refresh applies the same VIN list to base, channel, statu
     if (oldUrl === undefined) delete process.env.AZURE_DATABASE_URL;
     else process.env.AZURE_DATABASE_URL = oldUrl;
   }
+});
+
+test('intraday selects highest complete pair and loads only sales and notes',async()=>{
+ const container=fixtureContainer(),date='2026-10-23',day='2026_10_23',prefixes=SOURCE_PREFIXES.slice(1,3);
+ container.listBlobsFlat=async function*({prefix}){for(const n of prefix.startsWith(prefixes[0])?[1,2,10,11]:[1,2,10])yield {name:prefix+n+'.xlsx'};};
+ const selected=await inspectIntraday(container,date);assert.equal(selected.sequence,10);assert.deepEqual(selected.files.map(f=>f.Key),prefixes.map(p=>p+day+'_10.xlsx'));
+ const db=fakeDatabase(),events=[];const got=await runSalesRawRefresh({dates:[date],pool:db.pool,container,loaders:fixtureLoaders(events),intraday:true});
+ assert.deepEqual(events,[[date,1],[date,2]]);assert.equal(got[0].intraday_sequence,10);
+ container.listBlobsFlat=async function*({prefix}){if(prefix.startsWith(prefixes[0]))yield {name:prefix+'1.xlsx'};};
+ await assert.rejects(inspectIntraday(container,date),/No complete/);
 });

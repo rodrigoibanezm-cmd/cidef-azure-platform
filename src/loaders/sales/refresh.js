@@ -9,7 +9,7 @@ import { run as sales } from './import-estadisticas-venta.js';
 import { run as salesNotes } from './import-notas-venta.js';
 import { run as creditNotes } from './import-notas-credito.js';
 import { queryDb } from './db.js';
-import { createContainer, inspectDay, validDate, withSourceContext } from './source-io.js';
+import { createContainer, inspectDay, inspectIntraday, validDate, withSourceContext } from './source-io.js';
 
 const TABLES = ['vehiculos_raw', 'ventas_raw', 'notas_venta_raw', 'notas_credito_raw'];
 const LOADERS = [vehicles, sales, salesNotes, creditNotes];
@@ -128,8 +128,9 @@ export async function captureRawVinDelta(execute = queryDb) {
    rawBeforeSignature: delta.raw_before_signature };
 }
 // RAW-only mode deliberately has independent idempotence from full SALES refresh.
-export async function refreshRawDay({ client, container, date, loaders = LOADERS, runId }) {
-  const files = await inspectDay(container, date);
+export async function refreshRawDay({ client, container, date, loaders = LOADERS, runId, intraday=false }) {
+  const selected=intraday?await inspectIntraday(container,date):{files:await inspectDay(container,date),sequence:null};
+  const {files,sequence}=selected;
   const signature = sourceSignature(files);
   const startedAt = Date.now();
   let stage = 'begin_transaction';
@@ -152,17 +153,21 @@ export async function refreshRawDay({ client, container, date, loaders = LOADERS
       if (latest.date && date < latest.date) {
         throw new Error('Historical RAW replacement blocked: ' + date + ' before ' + latest.date);
       }
+      if(intraday){
+        const [prior]=await queryDb("SELECT max((result->>'intraday_sequence')::bigint) AS sequence FROM public.sales_raw_refresh_runs WHERE source_date=$1::date",[date]);
+        if(Number(prior?.sequence||0)>sequence)throw Error('Older intraday pair blocked');
+      }
       stage = 'load_raw';
       await queryDb('LOCK TABLE public.vehiculos_raw, public.ventas_raw, public.notas_venta_raw, public.notas_credito_raw IN SHARE ROW EXCLUSIVE MODE');
       await queryDb(`CREATE TEMP TABLE sales_raw_vin_before ON COMMIT DROP AS ${RAW_VIN_SIGNATURE_SQL}`);
       const sources = {};
-      for (let index = 0; index < TABLES.length; index++) {
+      for (const index of intraday?[1,2]:[0,1,2,3]) {
         stage = 'load_' + TABLES[index];
         sources[TABLES[index]] = await loaders[index](index === 0 ? { skipRvmSync: true } : undefined);
       }
       const rawDelta = await captureRawVinDelta(queryDb);
       const result = { engine: 'refresh_sales_raw_v01', date, runId, signature,
-        status: 'LOADED', sources, rawDelta, elapsedMs: Date.now() - startedAt };
+        status: 'LOADED', ...(intraday?{intraday_sequence:sequence}:{}), sources, rawDelta, elapsedMs: Date.now() - startedAt };
       stage = 'save_raw_history';
       await queryDb(`INSERT INTO public.sales_raw_refresh_runs
         (source_date, source_signature, run_id, sources, result)
@@ -178,8 +183,9 @@ export async function refreshRawDay({ client, container, date, loaders = LOADERS
   }
 }
 
-export async function runSalesRawRefresh({ dates, container, pool, log = () => {}, loaders } = {}) {
+export async function runSalesRawRefresh({ dates, container, pool, log = () => {}, loaders, intraday=false } = {}) {
   const ordered = normalizeDates(dates);
+  if(intraday&&ordered.length!==1)throw Error('Intraday requires one explicit date');
   container ||= createContainer();
   if (!pool) {
     const connection = process.env.AZURE_DATABASE_URL;
@@ -199,7 +205,7 @@ export async function runSalesRawRefresh({ dates, container, pool, log = () => {
     for (const date of ordered) {
       log({ runId, date, status: 'RUNNING', mode: 'RAW_ONLY' });
       try {
-        const result = await refreshRawDay({ client, container, date, loaders, runId });
+        const result = await refreshRawDay({ client, container, date, loaders, runId, intraday });
         results.push(result);
         log(result);
       } catch (error) {
