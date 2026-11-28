@@ -72,7 +72,7 @@ export async function inspectIntraday(container,date) {
   for(const prefix of prefixes){
     const base=prefix+day+'_', numbers=new Set();
     for await(const blob of container.listBlobsFlat({prefix:base})){
-      const match=blob.name.slice(base.length).match(/^([1-9][0-9]*)\\.xlsx$/);
+      const match=blob.name.slice(base.length).match(/^([1-9][0-9]*)\.xlsx$/);
       if(match&&Number.isSafeInteger(Number(match[1])))numbers.add(Number(match[1]));
     }
     sets.push(numbers);
