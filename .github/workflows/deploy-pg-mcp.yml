@@ -6,6 +6,7 @@ on:
     paths:
       - 'mcp/**'
       - 'lib/**'
+      - '!lib/p3/**'
       - 'scripts/verify-sales-p1.js'
       - 'scripts/verify-rvm-p1.js'
       - 'scripts/verify-crm-p1.js'
