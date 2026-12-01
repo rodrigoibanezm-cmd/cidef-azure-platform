@@ -153,3 +153,55 @@ test('FORUM daily and multi-month event totals use existing SQL and exact bounds
   await assert.rejects(fn({...req,time:{period:'2026-11'}}),/INVALID_FORUM_DATE_RANGE/);
   await assert.rejects(fn({...req,filters:{...filters,date_from:'2026-12-01'}}),/INVALID_FORUM_DATE_RANGE/);
 });
+
+test('SALES implicit grouped cutoff and observation reuse one captured preparation',async()=>{
+  const full=source('lib/data-floor/salesCertifier.js');
+  const cutoff=full.slice(full.indexOf('async function latestCertifiedPeriodCutoff'),full.indexOf('function evidenceEnvelope'));
+  const grouping=full.slice(full.indexOf('async function observeDimensionalQuantitativeDataset'),full.indexOf('function shiftMonth'));
+  let preparations=0;
+  const captured={id:'one-preparation'};
+  const calls=[];
+  const measure={id:'VIN_SALES',unit:'VIN',aggregation:'SUM'};
+  const row={store_id:'1',store_label:'Store',fecha_venta_iso:'2026-10-25'};
+  const bindings={
+    commercialDateForDay:(period,day)=>period+'-'+String(day).padStart(2,'0'),
+    commercialMonthDays:()=>31,commercialMonthForDate:date=>date.slice(0,7),
+    dataset:async(input,preparation)=>{
+      calls.push({input,preparation});
+      return {q:{filters:input.filters??{},commercial_universe:'OWN_STORES'},u:{analytical_events:[row],lineage:{}},base:[row],filtered:[row]};
+    },
+    prepareSalesInput:async()=>{preparations++;return captured;},
+    saleDate:r=>r.fecha_venta_iso,DIMENSIONS:{STORE:{field:'store_id',label_field:'store_label',identity_contract:'stores',identity_version:'1'}},
+    salesQuantity:()=>1,salesTotal:rows=>rows.length,field:(r,k)=>r[k],dimensions:()=>({}),temporal:()=>({}),
+    quality:()=>({}),evidenceEnvelope:(_,shape,extra)=>({shape,...extra}),DATA_SOURCE:'SALES',CERTIFIER_VERSION:'test'
+  };
+  const fn=new Function(...Object.keys(bindings),cutoff+grouping+'\nreturn observeDimensionalQuantitativeDataset;')(...Object.values(bindings));
+  const out=await fn({dimension:'STORE',period:'2026-10',filters:{commercial_universe:'OWN_STORES'}},measure);
+  assert.equal(preparations,1);
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(c=>c.preparation===captured));
+  assert.equal(out.temporal.cutoff,'2026-10-25');
+  assert.equal(out.temporal.cutoff_resolution,'LATEST_CERTIFIED_AVAILABLE');
+  assert.deepEqual(out.payload.members,[{member_id:'1',member_label:'Store',value:1}]);
+  calls.length=0;preparations=0;
+  await fn({dimension:'STORE',period:'2026-10',cutoff:'2026-10-20',filters:{commercial_universe:'OWN_STORES'}},measure);
+  assert.equal(calls.length,1);
+  assert.equal(preparations,0);
+});
+
+test('direct SALES observations avoid auxiliary fingerprints; legacy route retains them',async()=>{
+  const full=source('lib/data-floor/registry.js');
+  const body=full.slice(full.indexOf('export async function resolveDataObservation'),full.indexOf('export function listDataSources')).replace('export async function','async function');
+  let historyCalls=0;
+  const item={describe:()=>({}),resolveObservation:async()=>({status:'CERTIFIED',measure:{id:'VIN_SALES'},payload:{value:1},evidence_contract:'p1.quantitative_observation'}),
+    temporalFingerprint:async()=>{historyCalls++;return {status:'CERTIFIED'};}};
+  const fn=new Function('source','planDefaultObservation','shareRunExecution','observeDataSource',body+'\nreturn resolveDataObservation;')(
+    ()=>({key:'SALES',item}),()=>null,async(_r,_s,_o,_p,execute)=>execute(),item.resolveObservation);
+  const options={measureExecution:fn=>fn(),onReuse:()=>{}};
+  for(const request of [{measure:'VIN_SALES',time:{from_period:'2026-08',to_period:'2026-10',bucket:'MONTH'}},
+    {measure:'VIN_SALES',time:{period:'2026-10'},group_by:['STORE']}])
+    assert.equal((await fn('run','SALES',{request},options)).temporal_fingerprint,undefined);
+  assert.equal(historyCalls,0);
+  assert.ok((await fn('legacy','SALES',{measure:'VIN_SALES',period:'2026-10'},options)).temporal_fingerprint);
+  assert.equal(historyCalls,1);
+});

@@ -99,3 +99,28 @@ assert.equal(report.length,scopes.length);
 console.log(JSON.stringify({status:'PASS',checked_scopes:report.length,
   compared_facts:report.reduce((n,row)=>n+row.expected_rows,0),scopes:report,
   note:'All recognized facts in selected monthly, daily and cross-month scopes; not all historical months or future data.'}));
+
+const historicalPeriods=[];
+for(let cursor=new Date(older+'-01T00:00:00Z');cursor.toISOString().slice(0,7)<=recent;cursor.setUTCMonth(cursor.getUTCMonth()+1)){
+  historicalPeriods.push(cursor.toISOString().slice(0,7));
+}
+const historicalFilters={commercial_universe:'OWN_STORES'};
+const seriesStarted=performance.now();
+const series=await resolveSalesObservation({measure:'VIN_SALES',time:{from_period:older,to_period:recent,bucket:'MONTH'},filters:historicalFilters},run+'-series');
+const series_ms=Math.round(performance.now()-seriesStarted);
+assert.equal(series.authority,'P1_CERTIFIED');
+assert.equal(series.payload.observations.length,historicalPeriods.length);
+for(const period of historicalPeriods){
+  const cutoff=lastDay(period);
+  const {factSet}=await getSalesRunFactSet(run,{commercial_universe:'OWN_STORES',cutoff_date:cutoff});
+  const expected=observeSalesSelection(factSet.select({...historicalFilters,date_from:period+'-01',date_to:cutoff})).payload.value;
+  assert.equal(series.payload.observations.find(x=>x.period_identity===period)?.value,expected);
+}
+const groupStarted=performance.now();
+const grouped=await resolveSalesObservation({measure:'VIN_SALES',time:{period:older},filters:historicalFilters,group_by:['STORE']},run+'-group');
+const group_ms=Math.round(performance.now()-groupStarted);
+assert.equal(grouped.authority,'P1_CERTIFIED');
+assert.equal(grouped.temporal.cutoff_resolution,'LATEST_CERTIFIED_AVAILABLE');
+const explicit=await resolveSalesObservation({measure:'VIN_SALES',time:{period:older,cutoff:grouped.temporal.cutoff},filters:historicalFilters,group_by:['STORE']},run+'-explicit-group');
+assert.deepEqual(grouped.payload,explicit.payload);
+console.log(JSON.stringify({status:'HISTORICAL_GROUP_PARITY_PASS',series_ms,group_ms,periods:historicalPeriods.length,group_members:grouped.payload.members.length}));
