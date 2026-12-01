@@ -319,3 +319,10 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 ## 2026-12-01 — SALES fingerprint performance
 - Profile 46659931110: six-month total 7,514ms, SKU resource completion 3,214ms; preparation hash 243ms plus six fact-set hashes 3,282ms (3,525ms combined); recognition only 46ms.
 - Preserve canonical SHA-256 identity and eager capture; replace recursive generator/per-token native hash updates with bounded buffered traversal. No cache or change to evidence contracts/scope. Simpler than sharing serialized mutable subtrees across cutoffs. Unit test checks canonical hash parity across types and buffer sizes; read-only profile compares real fact-set hashes against canonical serializer outside measured time. No deploy; existing guard skips auto PG MCP.
+
+## MCP RAW independiente — despliegue desde este repositorio (2026-12-01)
+- Objetivo autorizado por usuario: montar Container App `cidef-mcp-raw` reutilizando la identidad OIDC funcional de `cidef-azure-platform`, sin alterar `cidef-motor-test-azure`, P1/P2/P3 ni otras apps.
+- Fuente canónica **privada**: `rodrigoibanezm-cmd/cidef-mcp-raw`. Este repo platform es **público**: nunca copiar allí código privado ni credenciales. `.github/workflows/deploy-cidef-mcp-raw.yml` usa un token GitHub de solo lectura `RAW_REPO_READ_TOKEN` guardado como secreto en entorno `Production` para checkout privado; el `GITHUB_TOKEN` habitual no puede leer otro repo privado.
+- Reutiliza secretos Azure OIDC existentes de platform y `AZURE_DATABASE_URL`, más ACR/env/managed identity existentes. Solo crea/actualiza `cidef-mcp-raw`, con Bearer MCP generado al crear la app; smoke test health y 401 sin token.
+- El workflow **solo** tiene `workflow_dispatch`: sin deploy automático ni ejecuciones adicionales por cada commit. No afirmar desplegado sin run de éxito.
+- Bloqueo previo a ejecución: verificar/configurar secreto `Production.RAW_REPO_READ_TOKEN` con acceso Contents:Read al repo privado RAW. No ampliar los permisos Azure ni alterar el Motor.
