@@ -124,3 +124,42 @@ assert.equal(grouped.temporal.cutoff_resolution,'LATEST_CERTIFIED_AVAILABLE');
 const explicit=await resolveSalesObservation({measure:'VIN_SALES',time:{period:older,cutoff:grouped.temporal.cutoff},filters:historicalFilters,group_by:['STORE']},run+'-explicit-group');
 assert.deepEqual(grouped.payload,explicit.payload);
 console.log(JSON.stringify({status:'HISTORICAL_GROUP_PARITY_PASS',series_ms,group_ms,periods:historicalPeriods.length,group_members:grouped.payload.members.length}));
+
+const {prepareBoundedSalesObservations}=await import('../lib/data-floor/sales/preparation.js');
+process.env.SALES_SQL_FIRST_ENABLED='true';
+process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='true';
+try{
+  const scope={...historicalFilters,date_from:older+'-01',date_to:lastDay(recent)};
+  const capture=await prepareBoundedSalesObservations(scope);
+  assert.ok(capture);
+  let compared=0;
+  const ids=new Set();
+  for(const period of historicalPeriods){
+    const filters={...historicalFilters,date_from:period+'-01',date_to:lastDay(period)};
+    const {factSet:full}=await getSalesRunFactSet(run,{commercial_universe:'OWN_STORES',cutoff_date:filters.date_to});
+    const factSet=capture.factSet(filters);
+    ids.add(factSet.ref.preparation_id);
+    assert.deepEqual(normalize(factSet.select(filters).facts),normalize(full.select(filters).facts));
+    compared+=full.select(filters).facts.length;
+    assert.equal(factSet.ref.source_scope,'SCOPED_CERTIFIED');
+  }
+  assert.equal(ids.size,1);
+  assert.throws(()=>capture.factSet({...scope,date_from:'1900-01-01'}),/SALES_CAPTURE_SCOPE_MISMATCH/);
+  assert.throws(()=>capture.factSet({...scope,commercial_universe:'DEALERS'}),/SALES_CAPTURE_SCOPE_MISMATCH/);
+  const seriesStart=performance.now();
+  const bounded=await resolveSalesObservation({measure:'VIN_SALES',time:{from_period:older,to_period:recent,bucket:'MONTH'},filters:historicalFilters},run+'-scoped-series');
+  const bounded_series_ms=Math.round(performance.now()-seriesStart);
+  assert.equal(bounded.coverage.source_scope,'SCOPED_CERTIFIED');
+  assert.deepEqual(bounded.payload,series.payload);
+  const groupStart=performance.now();
+  const boundedGroup=await resolveSalesObservation({measure:'VIN_SALES',time:{period:older},filters:historicalFilters,group_by:['STORE']},run+'-scoped-group');
+  const bounded_group_ms=Math.round(performance.now()-groupStart);
+  assert.equal(boundedGroup.coverage.source_scope,'SCOPED_CERTIFIED');
+  assert.equal(boundedGroup.temporal.cutoff,grouped.temporal.cutoff);
+  assert.equal(boundedGroup.temporal.cutoff_resolution,'LATEST_CERTIFIED_AVAILABLE');
+  assert.deepEqual(boundedGroup.payload,grouped.payload);
+  console.log(JSON.stringify({status:'BOUNDED_HISTORY_PARITY_PASS',compared,preparations:ids.size,bounded_series_ms,bounded_group_ms,full_series_ms:series_ms,full_group_ms:group_ms}));
+}finally{
+  process.env.SALES_SQL_FIRST_ENABLED='false';
+  process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='false';
+}
