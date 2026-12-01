@@ -1,0 +1,104 @@
+name: Deploy CIDEF MCP RAW (independent)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: Production
+    timeout-minutes: 30
+    env:
+      RG: rg-cidef-prod
+      ACA_ENV: cidef-prod-env
+      APP: cidef-mcp-raw
+      ACR: cidefprodacr
+      AZURE_DATABASE_URL: ${{ secrets.AZURE_DATABASE_URL }}
+    steps:
+      - name: Check private repo access
+        env:
+          RAW_REPO_READ_TOKEN: ${{ secrets.RAW_REPO_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$RAW_REPO_READ_TOKEN" ]]; then
+            echo "::error::Missing RAW_REPO_READ_TOKEN (read-only access to private cidef-mcp-raw)"
+            exit 1
+          fi
+          if [[ -z "$AZURE_DATABASE_URL" ]]; then
+            echo "::error::Missing AZURE_DATABASE_URL"
+            exit 1
+          fi
+
+      - name: Checkout private MCP RAW code
+        uses: actions/checkout@v4
+        with:
+          repository: rodrigoibanezm-cmd/cidef-mcp-raw
+          ref: main
+          path: raw
+          token: ${{ secrets.RAW_REPO_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Login with existing authorized Azure identity
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Validate Azure resources and build isolated image
+        shell: bash
+        run: |
+          set -euo pipefail
+          az extension add --name containerapp --upgrade --yes
+          az containerapp env show -g "$RG" -n "$ACA_ENV" --query id -o tsv >/dev/null
+          IDENTITY_ID=$(az identity show -g "$RG" -n id-cidef-azure-pg-mcp --query id -o tsv)
+          test -n "$IDENTITY_ID"
+          echo "IDENTITY_ID=$IDENTITY_ID" >> "$GITHUB_ENV"
+          az acr login --name "$ACR"
+          IMAGE="$ACR.azurecr.io/$APP:$GITHUB_SHA"
+          docker build -t "$IMAGE" ./raw
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy ONLY independent cidef-mcp-raw app
+        shell: bash
+        run: |
+          set -euo pipefail
+          if az containerapp show -g "$RG" -n "$APP" -o none 2>/dev/null; then
+            az containerapp secret set -g "$RG" -n "$APP" --secrets "database-url=$AZURE_DATABASE_URL" -o none
+            az containerapp update -g "$RG" -n "$APP" \
+              --image "$IMAGE" \
+              --set-env-vars "AZURE_DATABASE_URL=secretref:database-url" "MCP_API_TOKEN=secretref:mcp-api-token" \
+              -o none
+          else
+            MCP_TOKEN=$(openssl rand -hex 32)
+            echo "::add-mask::$MCP_TOKEN"
+            az containerapp create -g "$RG" -n "$APP" \
+              --environment "$ACA_ENV" \
+              --image "$IMAGE" \
+              --user-assigned "$IDENTITY_ID" \
+              --registry-server "$ACR.azurecr.io" --registry-identity "$IDENTITY_ID" \
+              --ingress external --target-port 3000 \
+              --min-replicas 1 --max-replicas 1 \
+              --secrets "database-url=$AZURE_DATABASE_URL" "mcp-api-token=$MCP_TOKEN" \
+              --env-vars "AZURE_DATABASE_URL=secretref:database-url" "MCP_API_TOKEN=secretref:mcp-api-token" \
+              -o none
+          fi
+          FQDN=$(az containerapp show -g "$RG" -n "$APP" --query properties.configuration.ingress.fqdn -o tsv)
+          test -n "$FQDN"
+          echo "APP_URL=https://$FQDN" >> "$GITHUB_ENV"
+          echo "Endpoint: https://$FQDN/mcp" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$APP_URL/healthz"
+          STATUS=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$APP_URL/mcp" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
+          test "$STATUS" = "401" || { echo "::error::Unauthenticated MCP returned $STATUS, expected 401"; exit 1; }
+          echo "Health: PASS; auth: PASS" >> "$GITHUB_STEP_SUMMARY"
