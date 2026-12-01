@@ -28,9 +28,11 @@ scopes.push({period:recent,universe:'OWN_STORES',date_from:recent+'-15',cutoff:r
   {period:recent,universe:'COMPANY',date_from:older+'-15',cutoff:recent+'-15'});
 for(const {period,universe,date_from,cutoff} of scopes){
   const baseFilters={commercial_universe:universe,date_from,date_to:cutoff};
+  const fullStarted=performance.now();
   const {factSet:full}=await getSalesRunFactSet(run,{
     commercial_universe:universe,cutoff_date:cutoff,
   });
+  const full_ms=Math.round(performance.now()-fullStarted);
   const reference=full.select(baseFilters).facts;
   const candidateFilters=baseFilters;
   const plan=planSalesCandidates(candidateFilters,cutoff);
@@ -39,17 +41,19 @@ for(const {period,universe,date_from,cutoff} of scopes){
   const candidates=new Set(candidate.vins);
   const missingCandidateVins=[...new Set(reference.map(row=>field(row,'vin'))
     .filter(vin=>vin!=null&&!candidates.has(vin)))];
+  const selectiveStarted=performance.now();
   const {factSet:partial}=await getSalesRunFactSet(run,{
     commercial_universe:universe,cutoff_date:cutoff,
     candidate_filters:candidateFilters,diagnostic_sql_first:true,
   });
+  const selective_ms=Math.round(performance.now()-selectiveStarted);
   const candidateFacts=partial.base.filter(row=>Object.entries(baseFilters)
     .every(([key,value])=>match(row,key,value)));
   const expected=normalize(reference),actual=normalize(candidateFacts);
   const ok=JSON.stringify(expected)===JSON.stringify(actual) &&
     missingCandidateVins.length===0 &&
     partial.ref.source_scope==='PARTIAL_SOURCE';
-  const test={period,universe,date_from,cutoff,expected_rows:expected.length,actual_rows:actual.length,
+  const test={period,universe,date_from,cutoff,full_ms,selective_ms,expected_rows:expected.length,actual_rows:actual.length,
     expected_null_vin_rows:expected.filter(row=>row.vin==null).length,
     missing_candidate_vins:missingCandidateVins.length,records_equal:ok};
   report.push(test);

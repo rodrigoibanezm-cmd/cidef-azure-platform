@@ -131,3 +131,8 @@ El cuello de botella medido incluye carga/preparación de datos globales para pr
 
 **Límite:** No confundir certificación de **alcance observado** con equivalencia de un universo global, ni con una transacción consistente de todas las tablas. Si se modifica el parser, la semántica de fuente/canal o la lectura de atributos, CI debe volver a pasar antes de habilitar la certificación scoped.
 
+
+## 2026-12-01 — SALES base query latency
+- Gate run 46646530220: 9/9 unit tests passed; full P1 loadVentasRows timed out at 120s before parity comparison. Source-level suspect: correlated normalized VIN stock exclusion over ventas_raw/vehiculos_raw. No EXPLAIN measurement yet.
+- Rewrite stock exclusion as a left anti-join against distinct normalized available-stock VINs. Exact existing active/unreserved/no-invoice/no-date predicates preserved, including NULL VIN semantics and blank VIN behavior. Same statement/snapshot, same shared base query for full and SQL-first. No DDL, no new tables, no new business rule.
+- Existing stock contract test updated and existing parity gate reports full/selective preparation milliseconds. Verify gate and real timing before motor deployment. Existing PostgreSQL MCP push-deploy guard marker [precurse-p1-only] used on commit to prevent automatic production deploy. No direct production change.

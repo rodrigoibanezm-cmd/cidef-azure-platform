@@ -67,9 +67,9 @@ test('SALES P1 publishes financial entity as a recognized-sale field and dimensi
 
 test('SALES respects current available stock from vehicle XLS, not invoice-only history', async () => {
   const { VENTAS_CONTEXT_SELECT, loadVentasRows } = await import('../lib/ventas/loadVentasRows.js');
-  assert.match(VENTAS_CONTEXT_SELECT, /NOT EXISTS\s*\(\s*SELECT 1 FROM vehiculos_raw stock/);
+  assert.match(VENTAS_CONTEXT_SELECT, /LEFT JOIN\s*\(\s*SELECT DISTINCT upper\(btrim\(stock\.vin_chasis\)\) AS available_vin/);
   for (const clause of [
-    "upper(btrim(stock.vin_chasis)) = upper(btrim(ventas_raw.nro_vin_chasis))",
+    "available_stock.available_vin = upper(btrim(ventas_raw.nro_vin_chasis))",
     "btrim(stock.vigente) = '1'",
     "btrim(coalesce(stock.esta_reservado, '')) = '0'",
     "nullif(btrim(stock.numero_factura), '') IS NULL",
@@ -81,6 +81,6 @@ test('SALES respects current available stock from vehicle XLS, not invoice-only 
   await loadVentasRows(sql);
   await loadVentasRows(sql,['LVAV2JVB4TE322929']);
   assert.equal(queries.length,2);
-  assert.ok(queries.every(([q])=>q.includes('NOT EXISTS')));
+  assert.ok(queries.every(([q])=>q.includes('available_stock.available_vin IS NULL')));
   assert.deepEqual(queries[1][1],[['LVAV2JVB4TE322929']]);
 });
