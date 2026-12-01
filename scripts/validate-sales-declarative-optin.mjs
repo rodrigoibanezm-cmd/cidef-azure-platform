@@ -163,3 +163,34 @@ try{
   process.env.SALES_SQL_FIRST_ENABLED='false';
   process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='false';
 }
+
+ // Profile six closed months using the same candidate and recognition path.
+process.env.SALES_SQL_FIRST_ENABLED='true';
+process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='true';
+try{
+  const first=new Date(recent+'-01T00:00:00Z');
+  first.setUTCMonth(first.getUTCMonth()-5);
+  const startPeriod=first.toISOString().slice(0,7);
+  const preparation={};
+  const started=performance.now();
+  const capture=await prepareBoundedSalesObservations({...historicalFilters,date_from:startPeriod+'-01',date_to:lastDay(recent)},{diagnostic_timings:preparation});
+  assert.ok(capture);
+  const preparation_wall_ms=Math.round(performance.now()-started);
+  const cutoffs=[];
+  for(const cursor=new Date(first);cursor.toISOString().slice(0,7)<=recent;cursor.setUTCMonth(cursor.getUTCMonth()+1)){
+    const period=cursor.toISOString().slice(0,7);
+    const filters={...historicalFilters,date_from:period+'-01',date_to:lastDay(period)};
+    const timings={};
+    const begin=performance.now();
+    const factSet=capture.factSet(filters,timings);
+    const build_ms=Math.round(performance.now()-begin);
+    const selectedAt=performance.now();
+    const evidence=observeSalesSelection(factSet.select(filters));
+    cutoffs.push({period,build_ms,...timings,selection_ms:Math.round(performance.now()-selectedAt),value:evidence.payload.value});
+    assert.equal(evidence.authority,'P1_CERTIFIED');
+  }
+  console.log(JSON.stringify({status:'SALES_SERIES_PROFILE',preparation_wall_ms,preparation,cutoffs,total_ms:Math.round(performance.now()-started)}));
+}finally{
+  process.env.SALES_SQL_FIRST_ENABLED='false';
+  process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='false';
+}
