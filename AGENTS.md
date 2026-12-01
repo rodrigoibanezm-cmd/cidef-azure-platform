@@ -320,18 +320,11 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 - Profile 46659931110: six-month total 7,514ms, SKU resource completion 3,214ms; preparation hash 243ms plus six fact-set hashes 3,282ms (3,525ms combined); recognition only 46ms.
 - Preserve canonical SHA-256 identity and eager capture; replace recursive generator/per-token native hash updates with bounded buffered traversal. No cache or change to evidence contracts/scope. Simpler than sharing serialized mutable subtrees across cutoffs. Unit test checks canonical hash parity across types and buffer sizes; read-only profile compares real fact-set hashes against canonical serializer outside measured time. No deploy; existing guard skips auto PG MCP.
 
-## MCP RAW independiente — despliegue desde este repositorio (2026-12-01)
-- Objetivo autorizado por usuario: montar Container App `cidef-mcp-raw` reutilizando la identidad OIDC funcional de `cidef-azure-platform`, sin alterar `cidef-motor-test-azure`, P1/P2/P3 ni otras apps.
-- Fuente canónica **privada**: `rodrigoibanezm-cmd/cidef-mcp-raw`. Este repo platform es **público**: nunca copiar allí código privado ni credenciales. `.github/workflows/deploy-cidef-mcp-raw.yml` usa un token GitHub de solo lectura `RAW_REPO_READ_TOKEN` guardado como secreto en entorno `Production` para checkout privado; el `GITHUB_TOKEN` habitual no puede leer otro repo privado.
-- Reutiliza secretos Azure OIDC existentes de platform y `AZURE_DATABASE_URL`, más ACR/env/managed identity existentes. Solo crea/actualiza `cidef-mcp-raw`, con Bearer MCP generado al crear la app; smoke test health y 401 sin token.
-- El workflow **solo** tiene `workflow_dispatch`: sin deploy automático ni ejecuciones adicionales por cada commit. No afirmar desplegado sin run de éxito.
-- Bloqueo previo a ejecución: verificar/configurar secreto `Production.RAW_REPO_READ_TOKEN` con acceso Contents:Read al repo privado RAW. No ampliar los permisos Azure ni alterar el Motor.
-
-## OAuth MCP RAW corregido — 2026-12-01
-- Autenticación del endpoint RAW: **OAuth Microsoft Entra**, implementada en el repositorio privado `cidef-mcp-raw` siguiendo `mcp/server.js` (JWT JWKS, issuer, audience, scope `access_as_user`, metadata `/.well-known/oauth-protected-resource`). No utilizar `MCP_API_TOKEN` ni generar Bearer estático para los consumidores del MCP.
-- Workflow `.github/workflows/deploy-cidef-mcp-raw.yml` instala `MCP_ENTRA_CLIENT_ID`, `MCP_ENTRA_TENANT_ID` y `MCP_PUBLIC_URL`; prueba discovery y challenge 401. OIDC GitHub->Azure sigue siendo mecanismo distinto de OAuth de usuarios.
-- `RAW_REPO_READ_TOKEN` solo se usa para que GitHub Actions lea el repositorio privado origen. **No autentica el MCP ni a ChatGPT**. Pendiente configurar si falta; no trasladar fuentes privadas al repo platform público.
-- Sin cambios al MCP Motor; comprobar CI y deploy real antes de darlo por terminado.
+## MCP RAW — despliegue directo en repositorio privado (2026-12-01)
+- Por instrucción del usuario, `cidef-mcp-raw` se despliega exclusivamente desde `rodrigoibanezm-cmd/cidef-mcp-raw/.github/workflows/deploy.yml`.
+- Se eliminaron los workflows cruzados `deploy-cidef-mcp-raw.yml` y `authorize-mcp-raw-oidc.yml`. No usar `RAW_REPO_READ_TOKEN`, checkout entre repositorios ni copiar código privado a platform.
+- RAW utiliza OAuth Entra como MCP PostgreSQL existente, no `MCP_API_TOKEN`. Para deploy Azure OIDC necesita identidad existente con RBAC. La aplicación de recurso OAuth `app-cidef-pg-mcp` carece de RBAC para desplegar; no confundir client IDs.
+- El despliegue RAW no debe tocar MCP Motor, P1/P2/P3 u otras apps. No afirmar desplegado sin ejecución exitosa de Actions y smoke tests OAuth.
 
 ## 2026-12-01 — SKU evidence SQL normalization
 - Fingerprint gate 46661390527 PASS, deploy 46662748638 PASS; live P3 sales-hash-postdeploy-20261201-series 9,377ms and group 3,704ms, identical certified payloads. SKU completion remained 3,117ms in CI profile.
