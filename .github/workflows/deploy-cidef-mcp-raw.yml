@@ -1,4 +1,4 @@
-name: Deploy CIDEF MCP RAW (independent)
+name: Deploy CIDEF MCP RAW (OAuth Entra)
 
 on:
   workflow_dispatch:
@@ -18,6 +18,8 @@ jobs:
       APP: cidef-mcp-raw
       ACR: cidefprodacr
       AZURE_DATABASE_URL: ${{ secrets.AZURE_DATABASE_URL }}
+      MCP_CLIENT_ID: 71a36bc5-b850-43bf-be67-e28568ef0d58
+      MCP_TENANT_ID: 1a38830c-0239-4e97-9b1d-bededd560934
     steps:
       - name: Check private repo access
         env:
@@ -65,7 +67,7 @@ jobs:
           docker push "$IMAGE"
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
-      - name: Deploy ONLY independent cidef-mcp-raw app
+      - name: Deploy ONLY independent cidef-mcp-raw app (OAuth Entra)
         shell: bash
         run: |
           set -euo pipefail
@@ -73,11 +75,9 @@ jobs:
             az containerapp secret set -g "$RG" -n "$APP" --secrets "database-url=$AZURE_DATABASE_URL" -o none
             az containerapp update -g "$RG" -n "$APP" \
               --image "$IMAGE" \
-              --set-env-vars "AZURE_DATABASE_URL=secretref:database-url" "MCP_API_TOKEN=secretref:mcp-api-token" \
+              --set-env-vars "AZURE_DATABASE_URL=secretref:database-url" "MCP_ENTRA_CLIENT_ID=$MCP_CLIENT_ID" "MCP_ENTRA_TENANT_ID=$MCP_TENANT_ID" \
               -o none
           else
-            MCP_TOKEN=$(openssl rand -hex 32)
-            echo "::add-mask::$MCP_TOKEN"
             az containerapp create -g "$RG" -n "$APP" \
               --environment "$ACA_ENV" \
               --image "$IMAGE" \
@@ -85,20 +85,38 @@ jobs:
               --registry-server "$ACR.azurecr.io" --registry-identity "$IDENTITY_ID" \
               --ingress external --target-port 3000 \
               --min-replicas 1 --max-replicas 1 \
-              --secrets "database-url=$AZURE_DATABASE_URL" "mcp-api-token=$MCP_TOKEN" \
-              --env-vars "AZURE_DATABASE_URL=secretref:database-url" "MCP_API_TOKEN=secretref:mcp-api-token" \
+              --secrets "database-url=$AZURE_DATABASE_URL" \
+              --env-vars "AZURE_DATABASE_URL=secretref:database-url" "MCP_ENTRA_CLIENT_ID=$MCP_CLIENT_ID" "MCP_ENTRA_TENANT_ID=$MCP_TENANT_ID" "MCP_PUBLIC_URL=https://bootstrap.invalid" \
               -o none
           fi
           FQDN=$(az containerapp show -g "$RG" -n "$APP" --query properties.configuration.ingress.fqdn -o tsv)
           test -n "$FQDN"
+          az containerapp update -g "$RG" -n "$APP" \
+            --set-env-vars "MCP_PUBLIC_URL=https://$FQDN" \
+            -o none
+          # Match the existing PostgreSQL MCP: OAuth discovery must reach the service.
+          az containerapp auth update -g "$RG" -n "$APP" \
+            --enabled false --unauthenticated-client-action AllowAnonymous -o none
           echo "APP_URL=https://$FQDN" >> "$GITHUB_ENV"
-          echo "Endpoint: https://$FQDN/mcp" >> "$GITHUB_STEP_SUMMARY"
+          echo "OAuth MCP endpoint: https://$FQDN/mcp" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Smoke test
+      - name: Verify OAuth discovery and protection
         shell: bash
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$APP_URL/healthz"
-          STATUS=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$APP_URL/mcp" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
-          test "$STATUS" = "401" || { echo "::error::Unauthenticated MCP returned $STATUS, expected 401"; exit 1; }
-          echo "Health: PASS; auth: PASS" >> "$GITHUB_STEP_SUMMARY"
+          curl --fail --silent --show-error --retry 10 --retry-delay 3 --retry-all-errors \
+            "$APP_URL/.well-known/oauth-protected-resource" > /tmp/oauth-metadata.json
+          python3 - <<'PY'
+          import json, os
+          m=json.load(open("/tmp/oauth-metadata.json", encoding="utf-8"))
+          assert m["resource"] == os.environ["APP_URL"] + "/mcp"
+          assert "https://login.microsoftonline.com/" + os.environ["MCP_TENANT_ID"] + "/v2.0" in m["authorization_servers"]
+          assert "api://" + os.environ["MCP_CLIENT_ID"] + "/access_as_user" in m["scopes_supported"]
+          PY
+          STATUS=$(curl -sS -o /dev/null -D /tmp/oauth-headers -w '%{http_code}' -X POST "$APP_URL/mcp" \
+            -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
+          test "$STATUS" = "401" || { echo "::error::Missing OAuth 401, got $STATUS"; exit 1; }
+          grep -qi 'www-authenticate: Bearer resource_metadata=' /tmp/oauth-headers
+          echo "Health PASS; Entra discovery PASS; OAuth challenge PASS" >> "$GITHUB_STEP_SUMMARY"

@@ -326,3 +326,9 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 - Reutiliza secretos Azure OIDC existentes de platform y `AZURE_DATABASE_URL`, más ACR/env/managed identity existentes. Solo crea/actualiza `cidef-mcp-raw`, con Bearer MCP generado al crear la app; smoke test health y 401 sin token.
 - El workflow **solo** tiene `workflow_dispatch`: sin deploy automático ni ejecuciones adicionales por cada commit. No afirmar desplegado sin run de éxito.
 - Bloqueo previo a ejecución: verificar/configurar secreto `Production.RAW_REPO_READ_TOKEN` con acceso Contents:Read al repo privado RAW. No ampliar los permisos Azure ni alterar el Motor.
+
+## OAuth MCP RAW corregido — 2026-12-01
+- Autenticación del endpoint RAW: **OAuth Microsoft Entra**, implementada en el repositorio privado `cidef-mcp-raw` siguiendo `mcp/server.js` (JWT JWKS, issuer, audience, scope `access_as_user`, metadata `/.well-known/oauth-protected-resource`). No utilizar `MCP_API_TOKEN` ni generar Bearer estático para los consumidores del MCP.
+- Workflow `.github/workflows/deploy-cidef-mcp-raw.yml` instala `MCP_ENTRA_CLIENT_ID`, `MCP_ENTRA_TENANT_ID` y `MCP_PUBLIC_URL`; prueba discovery y challenge 401. OIDC GitHub->Azure sigue siendo mecanismo distinto de OAuth de usuarios.
+- `RAW_REPO_READ_TOKEN` solo se usa para que GitHub Actions lea el repositorio privado origen. **No autentica el MCP ni a ChatGPT**. Pendiente configurar si falta; no trasladar fuentes privadas al repo platform público.
+- Sin cambios al MCP Motor; comprobar CI y deploy real antes de darlo por terminado.
