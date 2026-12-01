@@ -1,4 +1,9 @@
 # Agent rules — CIDEF Azure
+## Cierre mensual, fase de datos — 2026-12-01
+- `lib/p3/executionJournal.js` admite opcionalmente un adaptador SQL como segundo argumento en `journalP3Tool` y `getP3Run`; si se omite, usa exactamente Azure PostgreSQL de siempre.
+- El generador del repositorio `cidef-cierre-mensual` lee P1 de su base origen en modo lectura y escribe P3/snapshot únicamente en otra base existente; no habilitar escritura en la base origen ni inferir que el checkout del generador es un despliegue.
+- La fase no modifica frontend ni Agents SDK. Ver `cidef-cierre-mensual/docs/SNAPSHOT-MENSUAL.md` para dimensiones, cortes y limitaciones de septiembre de 2026.
+
 
 ## Principios prioritarios (antes de cualquier cambio)
 1. La mejor solución es la más simple.
