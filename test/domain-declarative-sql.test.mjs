@@ -82,3 +82,22 @@ test('INVENTORY declarative observation counts distinct current VIN and refuses 
   await assert.rejects(fn({measure:'VIN_STOCK',time:{period:'2026-08'}}),
     /INVENTORY_HISTORICAL_SNAPSHOT_NOT_AVAILABLE/);
 });
+
+test('SALES bounded date ranges route directly to the existing certifier',async()=>{
+  const fn=adapter('lib/data-floor/salesCertifier.js','resolveSalesObservation',{
+    DATA_SOURCE:'SALES',observeSalesEvidence:async v=>v
+  });
+  const filters={commercial_universe:'OWN_STORES',date_from:'2026-11-30',date_to:'2026-11-30'};
+  const request={measure:'VIN_SALES',filters};
+  assert.deepEqual(await fn(request),{measure:'VIN_SALES',filters,dimension:undefined,evidence_shape:'QUANTITATIVE_OBSERVATION'});
+  const range={...filters,date_from:'2026-10-27'};
+  assert.deepEqual(await fn({...request,filters:range,group_by:['STORE']}),{
+    measure:'VIN_SALES',filters:range,dimension:'STORE',evidence_shape:'DIMENSIONAL_QUANTITATIVE_DATASET'});
+  for(const bad of [{...filters,date_from:'2026-02-30'},{...filters,date_from:'2026-12-01'},
+    {...filters,date_to:undefined},{...filters,date_from:['2026-11-30']}])
+    await assert.rejects(fn({...request,filters:bad}),/INVALID_SALES_DATE_RANGE/);
+  await assert.rejects(fn({...request,time:{period:'2026-11'}}),/SALES_PERIOD_DATE_CONFLICT/);
+  assert.deepEqual(await fn({measure:'VIN_SALES',time:{period:'2026-11',cutoff:'2026-11-30'},
+    filters:{commercial_universe:'OWN_STORES'}}),{measure:'VIN_SALES',filters:{commercial_universe:'OWN_STORES'},
+    period:'2026-11',cutoff:'2026-11-30',dimension:undefined,evidence_shape:'CUMULATIVE_PERIOD_OBSERVATION'});
+});
