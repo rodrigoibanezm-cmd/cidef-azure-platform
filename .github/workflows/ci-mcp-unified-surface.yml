@@ -8,6 +8,11 @@ on:
       - 'lib/data-floor/registry.js'
       - 'lib/data-floor/evidenceRequests.js'
       - 'lib/data-floor/sales/contract.js'
+      - 'lib/data-floor/salesCertifier.js'
+      - 'lib/data-floor/forum/observations.js'
+      - 'lib/data-floor/forum/contract.js'
+      - 'lib/data-floor/selloutCertifier.js'
+      - 'test/domain-declarative-sql.test.mjs'
       - 'lib/data-floor/targetsCertifier.js'
       - 'test/evidence-requests.test.mjs'
       - 'test/mcp-unified-surface.test.mjs'
@@ -32,6 +37,10 @@ jobs:
       - name: Syntax and MCP tool-list tests
         run: |
           node --check lib/mcp/server.js
+          node --check lib/data-floor/forum/observations.js
+          node --check lib/data-floor/selloutCertifier.js
+          node --check lib/data-floor/targetsCertifier.js
+          node --check lib/data-floor/salesCertifier.js
           node --test test/data-query-entrypoint.test.mjs test/mcp-unified-surface.test.mjs test/evidence-requests.test.mjs test/domain-declarative-sql.test.mjs
       - name: Critical runtime dependency vulnerabilities
         run: |
