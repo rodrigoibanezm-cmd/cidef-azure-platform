@@ -18,6 +18,7 @@ on:
       - 'lib/ventas-commercial/buildVentasCommercialContext.js'
       - 'lib/data-floor/sales/recognition.js'
       - 'test/sales-sql-first-exhaustiveness.test.mjs'
+      - 'test/sales-sql-first-planner.test.js'
       - '.github/workflows/validate-sales-declarative-optin.yml'
   workflow_dispatch:
 
@@ -37,7 +38,7 @@ jobs:
       - name: Install runtime dependencies
         run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund zod@3.25.76
       - name: SQL-first completeness invariants
-        run: node --test test/sales-sql-first-exhaustiveness.test.mjs
+        run: node --test test/sales-sql-first-exhaustiveness.test.mjs test/sales-sql-first-planner.test.js
       - name: Compare P1 complete vs SQL-first VIN-by-VIN
         env:
           AZURE_DATABASE_URL: ${{ secrets.AZURE_DATABASE_URL }}

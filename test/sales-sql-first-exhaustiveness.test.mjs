@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseFechaFactura } from '../lib/ventas/parseFechaFactura.js';
-import { monthCandidateDatePattern, planSalesCandidates } from '../scripts/semantic-sales-prototype.mjs';
+import { monthCandidateDatePattern, planSalesCandidates, buildSalesCandidateVinSql } from '../scripts/semantic-sales-prototype.mjs';
 import { createSalesFactSet } from '../lib/data-floor/sales/factSet.js';
 import { observeSalesSelection } from '../lib/data-floor/sales/operations.js';
 
@@ -87,4 +87,17 @@ test('scope-certified evidence is P1-certified but never claims full-source cove
   assert.equal(c.lineage.scope_certification,'SQL_FIRST_MONTHLY_SOURCE_SUPERSET_V1');
   assert.equal(c.payload.value,p.payload.value);
   assert.throws(()=>scoped.select({...filters,store_id:5}),/SALES_PARTIAL_SOURCE_FILTER_MISMATCH/);
+});
+
+test('range compiler includes each intersecting month independently of commercial filters',()=>{
+  const filters={date_from:'2026-08-27',date_to:'2026-10-03',commercial_universe:'COMPANY'};
+  const plan=planSalesCandidates(filters,filters.date_to);
+  assert.equal(plan.months.length,3);
+  const {sql,params}=buildSalesCandidateVinSql(plan);
+  assert.equal(params[0],null);
+  assert.match(sql,/fecha_factura\) ~ ANY/);
+  for(const date of ['2026-08-27','9/15/26','10/3/2026'])
+    assert.ok(params[1].some(pattern=>new RegExp(pattern.replaceAll('[[:space:]]','\\s')).test(date)),date);
+  const optional=planSalesCandidates({...filters,color:['BLANCO','ROJO'],seller_id:'3'},filters.date_to);
+  assert.deepEqual(buildSalesCandidateVinSql(optional),{sql,params});
 });

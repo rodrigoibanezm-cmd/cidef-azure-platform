@@ -6,27 +6,29 @@ import { FILTERS } from '../lib/data-floor/sales/contract.js';
 // Certified candidate superset: only predicates necessary for a recognized
 // monthly sale may run before P1. Product, seller, dealer and store identities
 // are resolved later by P1 and must never eliminate candidate VINs here.
-const supported = new Set(['commercial_universe','date_from','date_to',
-  'brand_id','model_id','store_id','dealer_id','seller_id']);
-const positiveId = value => Number.isSafeInteger(value) && value > 0;
+const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
 
-// This compiler is independent of any MCP tool, group_by, and aggregation.
-// Unsupported filter shapes fall back to full P1 rather than guessing.
+// SQL only selects candidate VINs. Every advertised commercial filter remains
+// an independent P1 predicate after recognition.
 export function planSalesCandidates(filters, cutoffDate) {
-  if (!filters || Object.keys(filters).some(key => !FILTERS.includes(key) || !supported.has(key)))
-    return null;
-  const {commercial_universe:universe,date_from:from,date_to:to,brand_id:brand,model_id:model,...rest} = filters;
-  if (!['OWN_STORES','DEALERS'].includes(universe) ||
-      !positiveId(brand) || !positiveId(model) ||
-      !/^\d{4}-\d{2}-01$/.test(from ?? '') ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(to ?? '') ||
-      from.slice(0,7) !== to.slice(0,7) || to !== cutoffDate ||
-      (universe==='DEALERS' && rest.store_id != null) ||
-      (universe!=='DEALERS' && rest.dealer_id != null) ||
-      Object.entries(rest).some(([key,value]) => !supported.has(key) || !positiveId(value)))
-    return null;
-  return Object.freeze({filters:{...filters},year:Number(from.slice(0,4)),
-    month:Number(from.slice(5,7)),commercial_universe:universe});
+  if (!filters || typeof filters !== 'object' || Array.isArray(filters) ||
+      Object.keys(filters).some(key => !FILTERS.includes(key))) return null;
+  const {date_from:from,date_to:to}=filters;
+  const universe=String(filters.commercial_universe ?? 'COMPANY').trim().toUpperCase();
+  if (!['COMPANY','OWN_STORES','DEALERS'].includes(universe) ||
+      !validDate(from)||!validDate(to)||from>to||to!==cutoffDate) return null;
+  const months=[];
+  const cursor=new Date(from.slice(0,7)+'-01T00:00:00.000Z');
+  const last=to.slice(0,7);
+  while(true){
+    const year=cursor.getUTCFullYear(),month=cursor.getUTCMonth()+1;
+    months.push({year,month});
+    if(cursor.toISOString().slice(0,7)===last)break;
+    cursor.setUTCMonth(month);
+  }
+  return Object.freeze({filters:{...filters,commercial_universe:universe},
+    ...months[0],months,commercial_universe:universe});
 }
 
 // Mirrors the MONTH component accepted by parseFechaFactura: ISO and MM/DD.
@@ -41,14 +43,17 @@ export function monthCandidateDatePattern(year,month){
 // Shared SQL compiler for the diagnostic VIN reader and the one-snapshot
 // source loader. No post-recognition identity filter is pushed down.
 export function buildSalesCandidateVinSql(plan){
-  const {filters,year,month,commercial_universe:universe}=plan;
-  if(!planSalesCandidates(filters,filters.date_to))throw new Error('UNSUPPORTED_SALES_CANDIDATE_PLAN');
-  const params=[universe==='DEALERS'?'Concesionaria':'Cliente General',
-    monthCandidateDatePattern(year,month)];
+  const checked=planSalesCandidates(plan?.filters,plan?.filters?.date_to);
+  if(!checked)throw new Error('UNSUPPORTED_SALES_CANDIDATE_PLAN');
+  const universe=checked.commercial_universe;
+  const category=universe==='COMPANY'?null:universe==='DEALERS'?'Concesionaria':'Cliente General';
+  // All intersecting months are a conservative superset of the exact dates.
+  const patterns=checked.months.map(({year,month})=>monthCandidateDatePattern(year,month));
+  const params=[category,patterns];
   const sql="SELECT DISTINCT btrim(v.nro_vin_chasis) AS vin FROM ventas_raw v "+
-    "WHERE btrim(v.categoria_cliente) = $1 "+
+    "WHERE ($1::text IS NULL OR btrim(v.categoria_cliente) = $1) "+
     "AND nullif(btrim(v.nro_vin_chasis),'') IS NOT NULL "+
-    "AND btrim(v.fecha_factura) ~ $2";
+    "AND btrim(v.fecha_factura) ~ ANY($2::text[])";
   return {sql,params};
 }
 

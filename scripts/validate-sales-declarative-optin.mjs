@@ -16,25 +16,23 @@ const months=[-1,-3].map(offset=>
     .toISOString().slice(0,7));
 const lastDay=month=>new Date(Date.UTC(Number(month.slice(0,4)),
   Number(month.slice(5,7)),0)).toISOString().slice(0,10);
-const positive=value=>Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):null;
 const project=row=>Object.fromEntries(['source_id',...FIELDS].map(key=>
   [key,key==='source_id'?row.source_id:field(row,key)]));
 const normalize=rows=>rows.map(project).sort((a,b)=>
   JSON.stringify(a).localeCompare(JSON.stringify(b)));
 const report=[];
 const run='sql-first-exhaustive-'+randomUUID();
-for(const period of months)for(const universe of ['OWN_STORES','DEALERS']){
-  const cutoff=lastDay(period);
-  const baseFilters={commercial_universe:universe,date_from:period+'-01',date_to:cutoff};
+const scopes=months.flatMap(period=>['OWN_STORES','DEALERS'].map(universe=>({period,universe,date_from:period+'-01',cutoff:lastDay(period)})));
+const recent=months[0],older=months[1];
+scopes.push({period:recent,universe:'OWN_STORES',date_from:recent+'-15',cutoff:recent+'-15'},
+  {period:recent,universe:'COMPANY',date_from:older+'-15',cutoff:recent+'-15'});
+for(const {period,universe,date_from,cutoff} of scopes){
+  const baseFilters={commercial_universe:universe,date_from,date_to:cutoff};
   const {factSet:full}=await getSalesRunFactSet(run,{
     commercial_universe:universe,cutoff_date:cutoff,
   });
   const reference=full.select(baseFilters).facts;
-  const sample=reference.find(row=>positive(field(row,'brand_id'))&&
-    positive(field(row,'model_id')));
-  assert.ok(sample,'No certifiable brand/model available for '+universe+' '+period);
-  const candidateFilters={...baseFilters,brand_id:positive(field(sample,'brand_id')),
-    model_id:positive(field(sample,'model_id'))};
+  const candidateFilters=baseFilters;
   const plan=planSalesCandidates(candidateFilters,cutoff);
   assert.ok(plan);
   const candidate=await semanticSalesCandidates(plan);
@@ -51,7 +49,7 @@ for(const period of months)for(const universe of ['OWN_STORES','DEALERS']){
   const ok=JSON.stringify(expected)===JSON.stringify(actual) &&
     missingCandidateVins.length===0 &&
     partial.ref.source_scope==='PARTIAL_SOURCE';
-  const test={period,universe,expected_rows:expected.length,actual_rows:actual.length,
+  const test={period,universe,date_from,cutoff,expected_rows:expected.length,actual_rows:actual.length,
     expected_null_vin_rows:expected.filter(row=>row.vin==null).length,
     missing_candidate_vins:missingCandidateVins.length,records_equal:ok};
   report.push(test);
@@ -62,7 +60,7 @@ for(const period of months)for(const universe of ['OWN_STORES','DEALERS']){
       extra_rows:actual.filter(row=>!expected.some(x=>JSON.stringify(x)===JSON.stringify(row))).slice(0,5)}));
     throw new Error('SQL_FIRST_INCOMPLETE_MONTHLY_SCOPE');
   }
-  if(report.length===1){
+  if(report.length===1 || date_from===cutoff){
     // Both tiers must remain isolated even in the same run.
     process.env.SALES_SQL_FIRST_ENABLED='true';
     process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='true';
@@ -77,18 +75,15 @@ for(const period of months)for(const universe of ['OWN_STORES','DEALERS']){
       assert.equal(evidence.coverage.source_scope,'SCOPED_CERTIFIED');
       const matched=normalize(full.select(candidateFilters).facts);
       assert.deepEqual(normalize(certified.select(candidateFilters).facts),matched);
+      const daily=date_from===cutoff;
       const wrapped=await resolveSalesObservation({
-        measure:'VIN_SALES',time:{period,cutoff},
-        filters:{commercial_universe:universe,
-          brand_id:candidateFilters.brand_id,model_id:candidateFilters.model_id},
-      },run+'-wrapped');
+        measure:'VIN_SALES',...(daily?{filters:baseFilters}:{time:{period,cutoff},filters:{commercial_universe:universe}}),
+      },run+'-wrapped-'+report.length);
       assert.equal(wrapped.authority,'P1_CERTIFIED');
       assert.equal(wrapped.status,'CERTIFIED');
-      assert.equal(wrapped.evidence_contract,'p1.cumulative_period_observation');
+      assert.equal(wrapped.evidence_contract,daily?'p1.quantitative_observation':'p1.cumulative_period_observation');
       assert.equal(wrapped.coverage.source_scope,'SCOPED_CERTIFIED');
-      assert.equal(wrapped.payload.observed_value,
-        full.select({...baseFilters,brand_id:candidateFilters.brand_id,
-          model_id:candidateFilters.model_id}).facts.length);
+      assert.equal(wrapped.payload[daily?'value':'observed_value'],reference.length);
     }finally{
       process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='false';
       process.env.SALES_SQL_FIRST_ENABLED='false';
@@ -96,7 +91,7 @@ for(const period of months)for(const universe of ['OWN_STORES','DEALERS']){
   }
   console.log(JSON.stringify({status:'SCOPE_PASS',...test}));
 }
-assert.equal(report.length,months.length*2);
+assert.equal(report.length,scopes.length);
 console.log(JSON.stringify({status:'PASS',checked_scopes:report.length,
   compared_facts:report.reduce((n,row)=>n+row.expected_rows,0),scopes:report,
-  note:'All recognized facts in selected months and networks; not all historical months or future data.'}));
+  note:'All recognized facts in selected monthly, daily and cross-month scopes; not all historical months or future data.'}));
