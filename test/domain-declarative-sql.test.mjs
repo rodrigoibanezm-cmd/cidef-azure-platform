@@ -14,7 +14,7 @@ const validMonth = x => /^\d{4}-(0[1-9]|1[0-2])$/.test(x);
 
 test('SELL_OUT routes declarative filter and rejects unknown group',async()=>{
   const fn=adapter('lib/data-floor/selloutCertifier.js','resolveSelloutObservation',{
-    isoMonth:validMonth,observeSellout:async v=>v
+    isoMonth:validMonth,FILTERS:['period','brand','dealer_group_id'],observeSellout:async v=>v
   });
   assert.deepEqual(await fn({measure:'VIN_SELL_OUT',time:{period:'2026-08'},filters:{brand:'FOTON'},group_by:['DEALER_GROUP']}),
     {measure:'VIN_SELL_OUT',period:'2026-08',filters:{brand:'FOTON'},dimension:'DEALER_GROUP',evidence_shape:'DIMENSIONAL_QUANTITATIVE_DATASET'});
@@ -100,4 +100,56 @@ test('SALES bounded date ranges route directly to the existing certifier',async(
   assert.deepEqual(await fn({measure:'VIN_SALES',time:{period:'2026-11',cutoff:'2026-11-30'},
     filters:{commercial_universe:'OWN_STORES'}}),{measure:'VIN_SALES',filters:{commercial_universe:'OWN_STORES'},
     period:'2026-11',cutoff:'2026-11-30',dimension:undefined,evidence_shape:'CUMULATIVE_PERIOD_OBSERVATION'});
+});
+
+test('SELL_OUT accepts period filter and rejects conflicting period',async()=>{
+  const fn=adapter('lib/data-floor/selloutCertifier.js','resolveSelloutObservation',{
+    isoMonth:validMonth,FILTERS:['period','brand','dealer_group_id'],observeSellout:async v=>v});
+  const filters={period:'2026-08',brand:'FOTON'};
+  assert.deepEqual(await fn({measure:'VIN_SELL_OUT',filters}),{measure:'VIN_SELL_OUT',period:'2026-08',filters});
+  await assert.rejects(fn({measure:'VIN_SELL_OUT',filters,time:{period:'2026-09'}}),/SELL_OUT_PERIOD_CONFLICT/);
+});
+test('TARGETS total uses only published monthly rows and preserves store reference',async()=>{
+  const full=source('lib/data-floor/targetsCertifier.js');
+  const body=full.slice(full.indexOf('export const DATA_SOURCE')).replace(/export /g,'');
+  let rows=[{sucursal_id:'1',meta_vin:'12'},{sucursal_id:'2',meta_vin:8}];
+  const calls=[];
+  const fn=new Function('queryDb',body+'\nreturn resolveTargetsObservation;')(async(sql,p)=>{calls.push({sql,p});return rows;});
+  const request={measure:'VIN_TARGET',time:{period:'2026-08'}};
+  const out=await fn(request);
+  assert.equal(out.payload.value,20);
+  assert.equal(out.evidence_contract,'p1.quantitative_observation');
+  assert.equal(out.coverage.scope,'PUBLISHED_TARGET_ROWS_ONLY');
+  assert.deepEqual(calls[0].p,['2026-08-01']);
+  rows=[{sucursal_id:'1',meta_vin:12,source:'official'}];
+  assert.equal((await fn({...request,filters:{store_id:'1'}})).evidence_contract,'p1.reference_observation');
+  rows=[];await assert.rejects(fn(request),/TARGET_REFERENCE_NOT_FOUND/);
+  rows=[{sucursal_id:'1',meta_vin:1},{sucursal_id:'1',meta_vin:1}];
+  await assert.rejects(fn(request),/AMBIGUOUS_TARGET_REFERENCE/);
+});
+test('FORUM daily and multi-month event totals use existing SQL and exact bounds',async()=>{
+  const full=source('lib/data-floor/forum/observations.js');
+  const body=full.slice(full.indexOf('function eventBounds(')).replace(/export /g,'');
+  const calls=[];
+  const validDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  const bounds=p=>({from:p+'-01',to:new Date(Date.UTC(+p.slice(0,4),+p.slice(5),0)).toISOString().slice(0,10)});
+  const bindings={validDate,bounds,iso:v=>v,norm:v=>String(v).toUpperCase(),DATA_SOURCE:'FORUM',CERTIFIER_VERSION:'test',
+    MEASURES:['QUOTATIONS','CURSES','UFIS','PRECURSE','OPERATION_STATES'],DIMENSIONS:{MODEL:'modelo_vehiculo'},DIMENSION_LABEL_REPAIRS:{},
+    normalizedFilters:({filters})=>filters,where:()=>({sql:'',params:[]}),lineage:()=>({}),
+    queryDb:async(sql,p)=>{calls.push({sql,p});return sql.includes('max(last_snapshot_date)')?[{d:'2026-11-30'}]:[{value:7,member_label:'MODEL A'}];}};
+  const fn=new Function(...Object.keys(bindings),body+'\nreturn resolveForumObservation;')(...Object.values(bindings));
+  const filters={date_from:'2026-11-30',date_to:'2026-11-30'};
+  const req={measure:'QUOTATIONS',filters};
+  assert.equal((await fn(req)).payload.value,7);
+  assert.deepEqual(calls.at(-1).p,['2026-11-30','2026-11-30']);
+  assert.match(calls.at(-1).sql,/fecha_cotizacion BETWEEN/);
+  const out=await fn({measure:'UFIS',time:{from_period:'2026-08',to_period:'2026-11'}});
+  assert.equal(out.payload.value,7);assert.deepEqual(calls.at(-1).p,['2026-08-01','2026-11-30']);
+  assert.match(calls.at(-1).sql,/sum\(ufi_curse\)/);
+  await fn({...req,measure:'CURSES',group_by:['MODEL']});
+  assert.match(calls.at(-1).sql,/fecha_curse BETWEEN/);
+  assert.deepEqual(calls.at(-1).p,['2026-11-30','2026-11-30']);
+  for(const measure of ['PRECURSE','OPERATION_STATES'])await assert.rejects(fn({...req,measure}),/INVALID_FORUM_DATE_RANGE/);
+  await assert.rejects(fn({...req,time:{period:'2026-11'}}),/INVALID_FORUM_DATE_RANGE/);
+  await assert.rejects(fn({...req,filters:{...filters,date_from:'2026-12-01'}}),/INVALID_FORUM_DATE_RANGE/);
 });
