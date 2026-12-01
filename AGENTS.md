@@ -332,3 +332,10 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 - Workflow `.github/workflows/deploy-cidef-mcp-raw.yml` instala `MCP_ENTRA_CLIENT_ID`, `MCP_ENTRA_TENANT_ID` y `MCP_PUBLIC_URL`; prueba discovery y challenge 401. OIDC GitHub->Azure sigue siendo mecanismo distinto de OAuth de usuarios.
 - `RAW_REPO_READ_TOKEN` solo se usa para que GitHub Actions lea el repositorio privado origen. **No autentica el MCP ni a ChatGPT**. Pendiente configurar si falta; no trasladar fuentes privadas al repo platform público.
 - Sin cambios al MCP Motor; comprobar CI y deploy real antes de darlo por terminado.
+
+## 2026-12-01 — SKU evidence SQL normalization
+- Fingerprint gate 46661390527 PASS, deploy 46662748638 PASS; live P3 sales-hash-postdeploy-20261201-series 9,377ms and group 3,704ms, identical certified payloads. SKU completion remained 3,117ms in CI profile.
+- Materialize normalized SKU and VIN once from ventas_raw, restrict relevant SKU set as before, share scoped rows for VIN and aggregate evidence. Preserve original raw description/brand normalization, all historical rows for relevant SKUs, null VIN behavior, all downstream model/version rules and output columns. No DDL, persistence, cache or change in authority.
+- Existing read-only gate compares original/new complete SKU evidence via EXCEPT ALL in one statement, for full, empty candidate and six-month candidate scopes, then logs old/new timings; existing P1 VIN parity and fingerprint checks remain. No production deploy; use existing guard.
+
+- First gate 46664009323 failed before SQL execution because documentation was accidentally appended to the test file. Moved it to AGENTS.md; no SQL change.
