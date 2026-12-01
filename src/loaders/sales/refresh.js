@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { getAzurePool } from '../../../lib/azure-postgres.js';
 import { refreshVehiculoCanonicoV01 } from '../../../lib/canonical/refresh-vehiculo-canonico-v01.js';
-import { fetchDataSource, observeDataSource } from '../../../lib/data-floor/registry.js';
+import { fetchSales, observeSales } from '../../../lib/data-floor/salesCertifier.js';
+import { prepareSalesInput } from '../../../lib/data-floor/sales/preparation.js';
 import { run as vehicles } from './import-vehiculos.js';
 import { run as sales } from './import-estadisticas-venta.js';
 import { run as salesNotes } from './import-notas-venta.js';
@@ -225,10 +226,11 @@ export async function runSalesRawRefresh({ dates, container, pool, log = () => {
 export async function publishCurrentDealerSellin(period, cutoff, pool, transactionClient = null) {
   const filters = { commercial_universe: 'DEALERS', sales_source: 'SALES',
     date_from: period + '-01', date_to: cutoff };
-  const evidence = await observeDataSource('SALES', { measure: 'VIN_SALES', filters });
-  const fetched = await fetchDataSource('SALES', {
+  const preparation = await prepareSalesInput();
+  const evidence = await observeSales({ measure: 'VIN_SALES', filters }, preparation);
+  const fetched = await fetchSales({
     filters, fields: ['sale_date', 'dealer_group_id', 'brand_id', 'model_id', 'quantity'],
-  });
+  }, preparation);
   if (evidence.status !== 'CERTIFIED' || evidence.authority !== 'P1_CERTIFIED' ||
       !evidence.evidence_id || !fetched.quality?.validation?.valid ||
       fetched.rows.reduce((sum, row) => sum + Number(row.quantity), 0) !== evidence.payload.value) {
