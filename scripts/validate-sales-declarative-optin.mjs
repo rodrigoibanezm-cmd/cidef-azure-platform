@@ -205,3 +205,59 @@ try{
   process.env.SALES_SQL_FIRST_ENABLED='false';
   process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='false';
 }
+
+ // Exact old-vs-new SKU evidence on the same read-only PostgreSQL statement snapshot.
+const {loadSkuEvidence}=await import('../lib/product-model-resolution/loadSkuEvidence.js');
+const {queryDb}=await import('../lib/neon.js');
+// Compile the old prefix with the original conditional expressions.
+function originalSkuSql(sql,scoped){
+  const start=sql.indexOf('WITH normalized_sales AS MATERIALIZED');
+  const end=sql.indexOf('    ), cidef_model_candidates',start);
+  assert.ok(start>=0&&end>start);
+  const prefix=scoped?`WITH relevant_skus AS MATERIALIZED (
+      SELECT DISTINCT master_norm(articulo) sku_norm FROM ventas_raw
+      WHERE (btrim(nro_vin_chasis) = ANY($1::text[]) OR nullif(btrim(nro_vin_chasis),'') IS NULL)
+        AND master_norm(articulo) IS NOT NULL
+    ),`:'WITH';
+  const predicate=scoped?'AND master_norm(articulo) IN (SELECT sku_norm FROM relevant_skus)':'';
+  return sql.slice(0,start)+prefix+`
+    source_skus AS MATERIALIZED (
+      SELECT DISTINCT master_norm(articulo) sku_norm, upper(trim(nro_vin_chasis)) vin_norm
+      FROM ventas_raw
+      WHERE master_norm(articulo) IS NOT NULL AND nullif(trim(nro_vin_chasis),'') IS NOT NULL
+        ${predicate}
+    ), source_values AS MATERIALIZED (
+      SELECT master_norm(articulo) sku_norm, min(trim(articulo)) sku_raw,
+        min(trim(desc_articulo)) desc_articulo, min(trim(desc_mae_marca)) marca_raw,
+        count(*)::bigint raw_rows, count(DISTINCT master_norm(desc_articulo))::bigint distinct_descriptions,
+        count(DISTINCT master_norm(desc_mae_marca))::bigint distinct_brands
+      FROM ventas_raw WHERE master_norm(articulo) IS NOT NULL
+        ${predicate}
+      GROUP BY master_norm(articulo)
+`+sql.slice(end);
+}
+const firstSkuMonth=new Date(recent+'-01T00:00:00Z');
+firstSkuMonth.setUTCMonth(firstSkuMonth.getUTCMonth()-5);
+const skuScope={commercial_universe:'OWN_STORES',date_from:firstSkuMonth.toISOString().slice(0,10),date_to:lastDay(recent)};
+const candidateSkuVins=(await semanticSalesCandidates(planSalesCandidates(skuScope,skuScope.date_to))).vins;
+for(const vins of [null,[],candidateSkuVins]){
+  let statement,params;
+  await loadSkuEvidence({query:async(sql,args)=>{statement=sql;params=args;return [];}},vins);
+  const original=originalSkuSql(statement,vins!==null);
+  // Compare all columns and duplicates, not only SKU identities.
+  const result=await queryDb(`WITH old_result AS MATERIALIZED (${original}),
+    new_result AS MATERIALIZED (${statement})
+    SELECT (SELECT count(*) FROM old_result)::int old_n,
+      (SELECT count(*) FROM new_result)::int new_n,
+      (SELECT count(*) FROM (SELECT * FROM old_result EXCEPT ALL SELECT * FROM new_result) d)::int missing,
+      (SELECT count(*) FROM (SELECT * FROM new_result EXCEPT ALL SELECT * FROM old_result) d)::int extra`,params);
+  assert.equal(Number(result[0].missing),0);
+  assert.equal(Number(result[0].extra),0);
+  const start=performance.now();
+  await queryDb(original,params);
+  const old_ms=Math.round(performance.now()-start);
+  const next=performance.now();
+  await queryDb(statement,params);
+  const new_ms=Math.round(performance.now()-next);
+  console.log(JSON.stringify({status:'SKU_EVIDENCE_PARITY_PASS',candidate_vins:vins?.length??null,...result[0],old_ms,new_ms}));
+}

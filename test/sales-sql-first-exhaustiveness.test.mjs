@@ -49,7 +49,8 @@ test('VIN candidate readers retain every non-VIN sale and related SKU evidence',
   const sales=readFileSync(new URL('../lib/ventas/loadVentasRows.js',import.meta.url),'utf8');
   const sku=readFileSync(new URL('../lib/product-model-resolution/loadSkuEvidence.js',import.meta.url),'utf8');
   assert.ok(sales.includes("OR nullif(btrim(nro_vin_chasis),'') IS NULL"));
-  assert.ok(sku.includes("OR nullif(btrim(nro_vin_chasis),'') IS NULL"));
+  assert.ok(sku.includes("OR nullif(vin_raw,'') IS NULL"));
+  assert.match(sku,/trim\(nro_vin_chasis\) vin_raw/);
 });
 
 test('candidate VINs and sales source rows come from one PostgreSQL snapshot',()=>{
@@ -114,3 +115,8 @@ test('batched fingerprints equal canonical SHA-256 across types and buffer bound
   }
   assert.throws(()=>salesContentFingerprint(new Set()),/UNSUPPORTED_SALES_CAPTURE_TYPE/);
 });
+
+## 2026-12-01 — SKU evidence SQL normalization
+- Fingerprint gate 46661390527 PASS, deploy 46662748638 PASS; live P3 sales-hash-postdeploy-20261201-series 9,377ms and group 3,704ms, identical certified payloads. SKU completion remained 3,117ms in CI profile.
+- Materialize normalized SKU and VIN once from ventas_raw, restrict relevant SKU set as before, share scoped rows for VIN and aggregate evidence. Preserve original raw description/brand normalization, all historical rows for relevant SKUs, null VIN behavior, all downstream model/version rules and output columns. No DDL, persistence, cache or change in authority.
+- Existing read-only gate compares original/new complete SKU evidence via EXCEPT ALL in one statement, for full, empty candidate and six-month candidate scopes, then logs old/new timings; existing P1 VIN parity and fingerprint checks remain. No production deploy; use existing guard.
