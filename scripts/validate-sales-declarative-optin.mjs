@@ -177,6 +177,10 @@ try{
   assert.ok(capture);
   const preparation_wall_ms=Math.round(performance.now()-started);
   const cutoffs=[];
+  let reference_ms=0;
+  const {createHash}=await import('node:crypto');
+  const {serializeSalesContent}=await import('../lib/data-floor/sales/capture.js');
+  const {CERTIFIER_VERSION}=await import('../lib/data-floor/sales/contract.js');
   for(const cursor=new Date(first);cursor.toISOString().slice(0,7)<=recent;cursor.setUTCMonth(cursor.getUTCMonth()+1)){
     const period=cursor.toISOString().slice(0,7);
     const filters={...historicalFilters,date_from:period+'-01',date_to:lastDay(period)};
@@ -188,8 +192,15 @@ try{
     const evidence=observeSalesSelection(factSet.select(filters));
     cutoffs.push({period,build_ms,...timings,selection_ms:Math.round(performance.now()-selectedAt),value:evidence.payload.value});
     assert.equal(evidence.authority,'P1_CERTIFIED');
+    const referenceStart=performance.now();
+    const expected='sha256:'+createHash('sha256').update(serializeSalesContent({
+      version:'p1.sales.certified_fact_set.v1',u:factSet.u,base:factSet.base,
+      network:factSet.base.map(row=>factSet.network(row)),certifier_version:CERTIFIER_VERSION,
+    })).digest('hex');
+    assert.equal(factSet.ref.fingerprint,expected);
+    reference_ms+=performance.now()-referenceStart;
   }
-  console.log(JSON.stringify({status:'SALES_SERIES_PROFILE',preparation_wall_ms,preparation,cutoffs,total_ms:Math.round(performance.now()-started)}));
+  console.log(JSON.stringify({status:'SALES_SERIES_PROFILE',preparation_wall_ms,preparation,cutoffs,hash_parity:true,total_ms:Math.round(performance.now()-started-reference_ms)}));
 }finally{
   process.env.SALES_SQL_FIRST_ENABLED='false';
   process.env.SALES_SQL_FIRST_SCOPE_CERTIFIED='false';

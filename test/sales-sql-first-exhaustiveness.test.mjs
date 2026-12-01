@@ -101,3 +101,16 @@ test('range compiler includes each intersecting month independently of commercia
   const optional=planSalesCandidates({...filters,color:['BLANCO','ROJO'],seller_id:'3'},filters.date_to);
   assert.deepEqual(buildSalesCandidateVinSql(optional),{sql,params});
 });
+
+test('batched fingerprints equal canonical SHA-256 across types and buffer boundaries',async()=>{
+  const {createHash}=await import('node:crypto');
+  const {salesContentFingerprint,serializeSalesContent}=await import('../lib/data-floor/sales/capture.js');
+  const sparse=[undefined,,null,-0,NaN,Infinity,-Infinity,42n,true];
+  const fixture={sparse,date:new Date('2026-01-01T00:00:00Z'),invalid:new Date(NaN),
+    map:new Map([[2,{z:'ñ🚗',a:'"'}],['2',false]]),
+    rows:Array.from({length:2500},(_,i)=>({id:i,text:'á🚗'.repeat(12),sku:'sku-'+i}))};
+  for(const value of [null,undefined,-0,NaN,fixture,sparse,fixture.map,'🚗'.repeat(40000)]){
+    assert.equal(salesContentFingerprint(value),'sha256:'+createHash('sha256').update(serializeSalesContent(value)).digest('hex'));
+  }
+  assert.throws(()=>salesContentFingerprint(new Set()),/UNSUPPORTED_SALES_CAPTURE_TYPE/);
+});

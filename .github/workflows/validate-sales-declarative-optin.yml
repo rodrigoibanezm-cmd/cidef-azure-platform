@@ -10,6 +10,7 @@ on:
       - 'lib/data-floor/sales/preparation.js'
       - 'lib/data-floor/sales/attributes.js'
       - 'lib/data-floor/sales/factSet.js'
+      - 'lib/data-floor/sales/capture.js'
       - 'lib/data-floor/sales/operations.js'
       - 'lib/data-floor/salesCertifier.js'
       - 'lib/product-model-resolution/loadSkuEvidence.js'

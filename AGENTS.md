@@ -315,3 +315,7 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 ## 2026-12-01 — SALES series latency profile
 - Deploy 46658331414 and live runs sales-bounded-postdeploy-20261201-series/group validated equal payloads and SCOPED_CERTIFIED; series P3 13,507ms, accumulated DB 3,343ms, SQL wait 2,039ms, connection wait 474ms; group tool wall 4,478ms. Accumulated SQL wait is not wall-time decomposition.
 - Existing read-only parity gate now profiles six dynamically selected closed months: candidate SQL, resource reads, clone/hash preparation, independent recognition, commercial scope, enrichment, freezing, fact set hash and selection. Diagnostic timing only, no business logic or production deploy. Use SALES_SERIES_PROFILE before selecting further optimization.
+
+## 2026-12-01 — SALES fingerprint performance
+- Profile 46659931110: six-month total 7,514ms, SKU resource completion 3,214ms; preparation hash 243ms plus six fact-set hashes 3,282ms (3,525ms combined); recognition only 46ms.
+- Preserve canonical SHA-256 identity and eager capture; replace recursive generator/per-token native hash updates with bounded buffered traversal. No cache or change to evidence contracts/scope. Simpler than sharing serialized mutable subtrees across cutoffs. Unit test checks canonical hash parity across types and buffer sizes; read-only profile compares real fact-set hashes against canonical serializer outside measured time. No deploy; existing guard skips auto PG MCP.
