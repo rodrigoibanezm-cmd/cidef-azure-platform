@@ -16,6 +16,10 @@
 - Mantener AGENTS.md y la documentación de handoff actualizados para continuar en otro chat. Entregar resultados, faltantes y evidencia, sin solicitar autorización por archivo/commit/prueba.
 - Priorizar cambios pequeños y verificables, pruebas proporcionadas al riesgo y commits claros. El límite anterior de dos archivos y ejecución separada de cada microcambio no restringe un objetivo completo expresamente autorizado; el despliegue permanece separado.
 
+## Contrato de interpretación comercial del MCP — 2026-12-02
+- `lib/mcp/server.js`: instrucciones del servidor y descripción pública `data_query` comparten una regla transversal: responder con la medida solicitada y su payload certificado; coverage, quality, lineage y conteos de filas son diagnósticos técnicos, no métricas comerciales, incluso si se etiquetan como reconocidos o excluidos. No inferir causas ni significado comercial de esos conteos. Exponer diagnósticos solo por solicitud o cuando limiten materialmente la validez; nunca ocultar certificación parcial o fallida.
+- Se conserva íntegra la evidencia, su forma, los handlers, P1/P2/P3 y las referencias. Validación en el test de listado MCP existente; despliegue separado y validación en Claude pendientes.
+
 ## MCP unificado — 2026-11-24 (desplegado, salvo cambios posteriores)
 - Objetivo autorizado: una única entrada factual visible, `data_query`, reutilizando `data_observe` + registry P1, con SQL-first selectivo y certificación intactos. No construir un segundo motor SQL ni reglas por dominio.
 - En `lib/mcp/server.js`, registro SDK mantiene ejecutores existentes; con `CIDEF_MCP_TOOL_SURFACE` distinto de `legacy` se deshabilita la exposición externa de herramientas internas mediante la API SDK `registered.disable()`, sin eliminar handlers. Las herramientas visibles son `data_query`, `p2_discover`, `p2_describe`, `p2_execute`, `run_trace`. Los endpoints de diagnóstico registrados después en `motor-test-azure/server.js` también quedan ocultos.
