@@ -178,3 +178,38 @@ test('v1 transport migration reuses intact matching data and upgrades metadata',
   assert.equal(plan.find(p=>p.period==='2026-01').reuse,true);
   assert.equal(plan.find(p=>p.period==='2026-02').reuse,false);
 });
+
+test('FORUM dated batch shares each dimensional identity query across measures and periods',async()=>{
+  const {observeForumMany}=await import('../lib/data-floor/forum/observations.js');
+  const queries=[];
+  const input={periods:[{period:'2026-01'},{period:'2026-02',cutoff:'2026-02-10'}],measures:['QUOTATIONS','APPLICATIONS','CURSES','UFIS'],dimensions:['BRAND','STORE'],filters:{network:['OWN_STORES']}};
+  const batch=await observeForumMany(input,async(sql,params)=>{
+    queries.push({sql,params});
+    assert.match(sql,/WITH source AS MATERIALIZED/);
+    assert.match(sql,/jsonb_to_recordset/);
+    assert.match(sql,/GROUP BY scope.period,member_id,member_label/);
+    assert.match(sql,/upper\(btrim\(estado_actual\)\) <> 'COTIZACION'/);
+    assert.match(sql,/has_curse_evidence AND fecha_curse BETWEEN scope.from_date AND scope.to_date THEN ufi_curse/);
+    assert.deepEqual(params[0],['OWN_STORES']);
+    assert.deepEqual(JSON.parse(params[1]),[{period:'2026-01',from_date:'2026-01-01',to_date:'2026-01-31'},{period:'2026-02',from_date:'2026-02-01',to_date:'2026-02-10'}]);
+    const store=queries.length===2;
+    return [{period:'2026-01',member_id:store?'7':'FOTON',member_label:store?'STORE':'FOTON',value_0:'5',value_1:'4',value_2:'2',value_3:'3'},
+      {period:'2026-01',member_id:store?'UNRESOLVED:X':'UNRESOLVED',member_label:store?'X':'UNRESOLVED',value_0:'1',value_1:'0',value_2:'0',value_3:'0'}];
+  });
+  assert.equal(queries.length,2);
+  assert.equal(batch.execution.query_count,2);
+  assert.equal(batch.results.length,16);
+  const get=(period,measure,dimension)=>batch.results.find(r=>r.operation.period===period&&r.operation.measure===measure&&r.operation.dimension===dimension).evidence;
+  const q=get('2026-01','QUOTATIONS','STORE'),ufi=get('2026-01','UFIS','BRAND');
+  assert.equal(q.authority,'P1_CERTIFIED');
+  assert.equal(q.coverage.total_value,6);
+  assert.equal(q.coverage.dimension_unresolved_value,1);
+  assert.equal(q.payload.dimension.identity_contract,'store_v01');
+  assert.equal(ufi.coverage.total_value,3);
+  assert.equal(ufi.measure.unit,'VEHICLE_UNIT');
+  assert.equal(ufi.payload.rule,'CURSE_VEHICLE_UNITS_BY_FECHA_CURSE');
+  assert.equal(get('2026-02','UFIS','STORE').temporal.to,'2026-02-10');
+  assert.deepEqual(get('2026-02','UFIS','STORE').payload.members,[]);
+  await assert.rejects(observeForumMany({...input,measures:['PRECURSE']},async()=>{throw Error('should not query');}),/FORUM_BATCH_REQUIRES_DATED_MEASURES/);
+  await assert.rejects(observeForumMany({...input,periods:[{period:'2026-02',cutoff:'2026-03-01'}]},async()=>{throw Error('should not query');}),/INVALID_FORUM_CUTOFF/);
+});
