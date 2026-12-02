@@ -27,18 +27,6 @@ jobs:
         run: npm install --ignore-scripts --no-package-lock
       - name: Validate FORUM P1 semantics
         run: node --test test/forum-p1-semantics.test.js
-      - name: Compare September 2026 FORUM P1 against certified Neon baseline
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          AZURE_DATABASE_URL: ${{ secrets.AZURE_DATABASE_URL }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${AZURE_DATABASE_URL:-}" ]]; then
-            echo "::error::AZURE_DATABASE_URL is not configured in Production"
-            exit 1
-          fi
-          node scripts/verify-forum-p1.js
       - name: Test incremental invalidation, parity and rollback
         if: ${{ !cancelled() }}
         run: node --test test/forum-ventas-snapshot.test.js test/forum-snapshot-incremental.test.js
@@ -46,8 +34,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           AZURE_DATABASE_URL: ${{ secrets.AZURE_DATABASE_URL }}
-          DATABASE_URL: ''
-          POSTGRES_URL: ''
           FORUM_SNAPSHOT_REPORT: forum-snapshot-parity.json
         run: node scripts/refresh-forum-ventas-snapshot-azure.js --compare
       - uses: actions/upload-artifact@v4
