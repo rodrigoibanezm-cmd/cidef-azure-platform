@@ -4,13 +4,14 @@ import { performance } from 'node:perf_hooks';
 import { generateBundles } from '../lib/forum-snapshot/generate.js';
 import { assertSnapshotParity, bundleKey, digest, indexCache, inspectPlan, planBundle, engineSignature } from '../lib/forum-snapshot/incremental.js';
 import { FIELDS } from '../lib/data-floor/sales/contract.js';
+import { forumInputsFor, salesIdentityInputs } from '../lib/forum-snapshot/dependencies.js';
 
 function fixture(){
   const periods=['2026-01','2026-02','2026-03'];
   const maps={brands:{89:'FOTON'},groups:{5:'DEALER'},models:{1:'MODEL'},sellers:{1:'SELLER'}};
   const facts=Object.fromEntries(['OWN_STORES','DEALERS'].map(network=>[network,periods.map((p,i)=>Object.fromEntries(FIELDS.map(k=>[k,({vin:network+i,sale_date:p+'-10',invoice:String(i),operation:String(i),brand_id:'89',model_id:'1',version_id:null,store_id:network==='OWN_STORES'?'1':null,store_label:network==='OWN_STORES'?'STORE':null,dealer_id:network==='DEALERS'?'5':null,dealer_group_id:network==='DEALERS'?'5':null,seller_id:'1',color:'WHITE',financial_entity:'FORUM'})[k]])))]));
   const context={engine:'engine1',year:'2026',periods,cutoffs:{sales:'2026-03-31',forum:'2026-03-31'},maps,customers:new Map(),guard:'guard',sales_signatures:{},forum_signatures:{},sales_facts:{}};
-  const refresh=()=>{for(const n of Object.keys(facts))for(const p of periods){const rows=facts[n].filter(r=>r.sale_date.slice(0,7)<=p);context.sales_facts[n+':'+p]=rows;context.sales_signatures[n+':'+p]=digest(rows);}for(const p of periods)context.forum_signatures[p]='forum:'+p+':'+(quotations[p]||0);};
+  const refresh=()=>{for(const n of Object.keys(facts))for(const p of periods){const rows=facts[n].filter(r=>r.sale_date.slice(0,7)<=p);context.sales_facts[n+':'+p]=rows;context.sales_signatures[n+':'+p]=digest(rows);}for(const n of Object.keys(facts))for(const p of periods)context.forum_signatures[n+':'+p]='forum:'+n+':'+p+':'+(quotations[n+':'+p]||0);};
   const quotations={};refresh();
   const calls=[];
   const envelope=rows=>({source:'SALES',dataset:'SALES_WORK',grain:'RECOGNIZED_SALE',size:{filtered_n:rows.length},rows});
@@ -28,7 +29,7 @@ function fixture(){
         {operation:{kind:'STORE_FINANCIAL_ENTITY'},evidence:{payload:{members:rows.map(r=>({member_id:r.store_id||r.dealer_id,financial_entity:r.financial_entity,value:1}))}}}]};
     }
     if(name==='data_fetch')return {source:'FORUM',dataset:'FORUM_FUNNEL_WORK',grain:'FORUM_OPERATION',size:{filtered_n:0},rows:[]};
-    const count=a.measure==='QUOTATIONS'?(quotations[a.period_from]||0):0;
+    const count=a.measure==='QUOTATIONS'?(quotations[a.filters.network[0]+':'+a.period_from]||0):0;
     const label=a.dimension==='BRAND'?'FOTON':a.dimension==='STORE'?'STORE':'DEALER';
     return {authority:'P1_CERTIFIED',coverage:{complete:true},payload:{members:count?[{member_id:label,member_label:label,value:count}]:[]},evidence_id:String(calls.length)};
   };
@@ -63,12 +64,14 @@ test('historical SALES correction invalidates its cumulative descendants, both o
 });
 test('historical FORUM correction refreshes its month and propagates history without repeating later P1 calls',async()=>{
   const f=fixture(),old=await f.run({forceFull:true});
-  f.quotations['2026-02']=2;f.refresh();f.calls.length=0;
+  f.quotations['OWN_STORES:2026-02']=2;f.refresh();f.calls.length=0;
   const inc=await f.run({cache:indexCache(old.rows)});
-  assert.equal(inc.stats.rebuilt,4);
+  assert.equal(inc.stats.rebuilt,2);
+  assert.equal(inc.stats.reused,4);
   assert.equal(f.calls.filter(c=>c.name==='sales_observe_many').length,0);
-  assert.equal(f.calls.filter(c=>c.name==='data_observe').length,16);
+  assert.equal(f.calls.filter(c=>c.name==='data_observe').length,8);
   assert.equal(f.calls.filter(c=>c.name==='data_observe'&&c.args.period_from==='2026-03').length,0);
+  assert.equal(inspectPlan(f.context,indexCache(old.rows)).find(p=>p.network==='DEALERS'&&p.period==='2026-03').reuse,true);
   assertSnapshotParity(inc.rows,(await f.run({forceFull:true})).rows);
 });
 test('contract/identity invalidation and legacy snapshots fall back safely to full regeneration',async()=>{
@@ -117,7 +120,7 @@ test('SALES November is available with October FORUM cutoff and no invented FORU
     f.context.sales_facts[n+':2026-04']=structuredClone(f.facts[n]);
     f.context.sales_signatures[n+':2026-04']=digest(f.facts[n]);
   }
-  f.context.forum_signatures['2026-04']='forum:unavailable';
+  for(const n of ['OWN_STORES','DEALERS'])f.context.forum_signatures[n+':2026-04']='forum:unavailable';
   f.calls.length=0;
   const result=await f.run();
   const april=result.rows.filter(r=>r.period==='2026-04');
@@ -156,25 +159,72 @@ test('engine signature ignores unrelated lib edits but follows imported dependen
 });
 
 
-test('v1 transport migration reuses intact matching data and upgrades metadata',async()=>{
+test('previous signature formats rebuild once; intact v3 entries and integrity still reuse',async()=>{
   const f=fixture(),full=await f.run({forceFull:true});
-  const prior=full.rows.map(r=>{
-    const copy=structuredClone(r);
-    copy.payload.refresh.version='forum.incremental.v1';
-    copy.payload.refresh.engine='previous-mcp-transport';
-    return copy;
-  });
+  for(const version of ['forum.incremental.v1','forum.incremental.v2']){
+    const old=full.rows.map(row=>{
+      const copy=structuredClone(row);copy.payload.refresh.version=version;
+      return copy;
+    });
+    assert.ok(inspectPlan(f.context,indexCache(old)).every(p=>!p.reuse&&p.sales&&p.forum));
+  }
   f.calls.length=0;
-  const warm=await f.run({cache:indexCache(prior)});
-  assert.equal(warm.stats.reused,6);
+  assert.equal((await f.run({cache:indexCache(full.rows)})).stats.reused,6);
   assert.equal(f.calls.length,0);
-  assert.ok(warm.rows.every(r=>r.payload.refresh.version==='forum.incremental.v2'));
-  assertSnapshotParity(warm.rows,full.rows);
-  const corrupted=structuredClone(prior[0]);
-  corrupted.payload.facts[0].vin='corrupted';
-  assert.equal(planBundle(f.context,corrupted.network,corrupted.period,corrupted).reuse,false);
-  f.quotations['2026-02']=2;f.refresh();
-  const plan=inspectPlan(f.context,indexCache(prior));
-  assert.equal(plan.find(p=>p.period==='2026-01').reuse,true);
-  assert.equal(plan.find(p=>p.period==='2026-02').reuse,false);
+  assert.ok(full.rows.every(r=>r.payload.refresh.version==='forum.incremental.v3'));
+});
+
+test('an unrelated source guard change does not invalidate scoped bundles',async()=>{
+  const f=fixture(),full=await f.run({forceFull:true});
+  f.context.guard='new-global-input-fingerprint';
+  const plan=inspectPlan(f.context,indexCache(full.rows));
+  assert.ok(plan.every(p=>p.reuse));
+  assert.equal((await f.run({cache:indexCache(full.rows)})).stats.reused,6);
+});
+
+test('scoped identities ignore unused labels and finance but catch historical corrections',()=>{
+  const maps={brands:{89:'FOTON',71:'DONGFENG'},groups:{5:'DEALER A',6:'DEALER B'},
+    models:{1:'MODEL A',2:'MODEL B'},sellers:{1:'SELLER A',2:'SELLER B'}};
+  const row={vin:'VIN1',brand_id:89,dealer_group_id:5,model_id:1,seller_id:1};
+  const finance=[{periodo:'2026-01',vin:'VIN1',cantidad:1},{periodo:'2026-01',vin:'VIN2',cantidad:1}];
+  const customers=new Map([['VIN1','RUT1'],['VIN2','RUT2']]);
+  const sales=(network='DEALERS')=>digest(salesIdentityInputs([row],maps,customers,finance,'2026-01-31',network));
+  const original=sales();
+  maps.brands[71]='CHANGED';maps.models[2]='CHANGED';maps.sellers[2]='CHANGED';
+  maps.groups[6]='CHANGED';customers.set('VIN2','CHANGED');finance[1].cantidad=2;
+  assert.equal(sales(),original);
+  maps.groups[5]='CORRECTED';assert.notEqual(sales(),original);
+  const stores=sales('OWN_STORES');maps.groups[5]='OTHER';
+  assert.equal(sales('OWN_STORES'),stores);
+  customers.set('VIN1','CORRECTED');assert.notEqual(sales('OWN_STORES'),stores);
+  const relevant=sales();finance[0].cantidad=2;assert.notEqual(sales(),relevant);
+});
+
+test('FORUM identity corrections affect only their event months and network',()=>{
+  const operation={numero_operacion:'1',network:'OWN_STORES',fecha_cotizacion:'2026-01-12',
+    fecha_curse:'2026-02-02',distribuidor:'CIDEF',sucursal:'UNKNOWN',modelo_vehiculo:'X',
+    version_vehiculo:'Y',estado_actual:'CURSE',has_curse_evidence:true,ufi_curse:1,
+    brand_id:null,brand_label:null,store_id:null,store_label:null,
+    dealer_group_id:null,dealer_label:'CIDEF',dealer_candidates:null};
+  const rows=[operation,{...operation,numero_operacion:'2',network:'DEALERS',distribuidor:'DEALER',
+    fecha_curse:null,dealer_group_id:'5',dealer_label:'DEALER A'}];
+  const sig=(network,period)=>digest(forumInputsFor(rows,network,period,period+'-28'));
+  const jan=sig('OWN_STORES','2026-01'),feb=sig('OWN_STORES','2026-02');
+  const dealer=sig('DEALERS','2026-01');
+  rows[0].fecha_curse='2026-02-03';
+  assert.equal(sig('OWN_STORES','2026-01'),jan);
+  assert.notEqual(sig('OWN_STORES','2026-02'),feb);
+  rows[0].fecha_curse='2026-02-02';
+  rows[0].dealer_label='UNRELATED';rows[1].sucursal='UNRELATED';
+  assert.equal(sig('OWN_STORES','2026-01'),jan);
+  assert.equal(sig('DEALERS','2026-01'),dealer);
+  rows[0].store_id='3';rows[0].store_label='CORRECTED';
+  assert.notEqual(sig('OWN_STORES','2026-01'),jan);
+  assert.notEqual(sig('OWN_STORES','2026-02'),feb);
+  assert.equal(sig('DEALERS','2026-01'),dealer);
+  rows[1].dealer_candidates=[['5','5','DEALER A'],['6','6','DEALER B']];
+  assert.notEqual(sig('DEALERS','2026-01'),dealer);
+  const moved=sig('OWN_STORES','2026-01');
+  rows[0].fecha_cotizacion='2026-03-12';
+  assert.notEqual(sig('OWN_STORES','2026-01'),moved);
 });
