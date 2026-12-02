@@ -34,6 +34,9 @@ test('unified surface keeps one factual tool, P2 and the run trace', async () =>
   for (const source of listDataSources()) {
     assert.ok(query.description.includes(source + ' — measures:'), source);
   }
+  assert.match(query.description, /requested measure and its certified payload/);
+  assert.match(query.description, /technical diagnostics, not commercial measures/);
+  assert.match(query.description, /Never hide partial or failed certification/);
   assert.deepEqual(query.inputSchema.required, ['run_id']);
   assert.ok(query.inputSchema.properties.request.properties.evidence_shape);
   const actions=query.inputSchema.properties.action.enum;
