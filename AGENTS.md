@@ -21,6 +21,11 @@
 - Commit `a0af16c`: adaptador local en `lib/forum-snapshot/mcp.js`, reutilizando registry P1, SALES batch y journal P3 sin HTTP; Dockerfile incluye el módulo de selección SALES requerido. No modifica certificadores ni activa SQL-first. CI SALES derivadas aprobado; primer CI FORUM detectó dependencia zod ausente. Se incorpora la misma versión 3.25.76 que usa motor-test-azure.
 - Pendiente: CI FORUM verde, comparación existente contra Azure sin publicar y autorización específica de despliegue. No afirmar paridad real del adaptador local ni snapshot actualizado antes de esas verificaciones.
 
+## Auditoría de contratos MCP — 2026-12-03
+- La forma explícita se transmite al resolver declarativo; SALES acumulado sin cutoff usa el productor acumulado existente, con una sola preparación de fuente compartida para resolver cutoff y observar. Se conserva la ruta SQL-first explícita y las consultas ordinarias.
+- TARGETS distingue filtros de observación (store_id) y FETCH (month, store_id); meta ausente es STOP, no cero. Historia no certificada expone validaciones fallidas y advertencias sin relajar certificación. Los errores de forma y parámetros relevantes llevan next_action y contexto; errores internos desconocidos conservan comportamiento SDK.
+- MCP orienta consultas factuales directas y requisitos de referencia antes de historia costosa. data_resolve solo publica dimensiones soportadas; STORE aún no está soportada. No cambia fórmulas, datos ni superficie de herramientas. CI existente, despliegue y prueba remota separados.
+ 
 ## Contrato de interpretación comercial del MCP — 2026-12-02
 - `lib/mcp/server.js`: instrucciones del servidor y descripción pública `data_query` comparten una regla transversal: responder con la medida solicitada y su payload certificado; coverage, quality, lineage y conteos de filas son diagnósticos técnicos, no métricas comerciales, incluso si se etiquetan como reconocidos o excluidos. No inferir causas ni significado comercial de esos conteos. Exponer diagnósticos solo por solicitud o cuando limiten materialmente la validez; nunca ocultar certificación parcial o fallida.
 - Se conserva íntegra la evidencia, su forma, los handlers, P1/P2/P3 y las referencias. Validación en el test de listado MCP existente; despliegue separado y validación en Claude pendientes.

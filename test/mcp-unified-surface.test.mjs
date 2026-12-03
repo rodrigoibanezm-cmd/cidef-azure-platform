@@ -37,6 +37,9 @@ test('unified surface keeps one factual tool, P2 and the run trace', async () =>
   assert.match(query.description, /requested measure and its certified payload/);
   assert.match(query.description, /technical diagnostics, not commercial measures/);
   assert.match(query.description, /Never hide partial or failed certification/);
+  assert.match(query.description,/For simple factual questions use data_query without evidence_shape or P2/);
+  assert.match(query.description,/TARGETS — measures: VIN_TARGET; observation filters: store_id;/);
+  assert.match(query.description,/verify indispensable external reference evidence before costly history/);
   assert.deepEqual(query.inputSchema.required, ['run_id']);
   assert.ok(query.inputSchema.properties.request.properties.evidence_shape);
   const actions=query.inputSchema.properties.action.enum;

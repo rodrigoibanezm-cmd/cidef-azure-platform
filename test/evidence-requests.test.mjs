@@ -41,3 +41,14 @@ test('ordinary explicit shapes preserve declarative route, authority and run ide
   assert.equal(await resolveEvidenceRequest(contract,handler,{...req,evidence_shape:'CUMULATIVE_PERIOD_OBSERVATION'},'same-run'),evidence);
   await assert.rejects(resolveEvidenceRequest(contract,handler,{...req,evidence_shape:'QUANTITATIVE_OBSERVATION'},'same-run'),/REQUESTED_EVIDENCE_SHAPE_NOT_AVAILABLE/);
 });
+
+test('explicit shapes pass intent without injecting fields into the declarative request',async()=>{
+  const base={measure:'VIN_SALES',time:{period:'2026-12'},filters:{store_id:'8'}};
+  const evidence={evidence_contract:'p1.cumulative_period_observation',authority:'P1_CERTIFIED'};
+  const handler={resolveObservation:async (input,id,shape)=>{
+    assert.deepEqual(input,base);assert.equal(id,'run');assert.equal(shape,'CUMULATIVE_PERIOD_OBSERVATION');return evidence;
+  }};
+  assert.equal(await resolveEvidenceRequest(contract,handler,{...base,evidence_shape:'CUMULATIVE_PERIOD_OBSERVATION'},'run'),evidence);
+  await assert.rejects(resolveEvidenceRequest(contract,{explicit:SALES_EXPLICIT_EVIDENCE}, {...request,time:{period:'2026-11',cutoff:'2026-11-24'}},'run'),
+    error=>error.details?.next_action==='CORRECT_REQUEST' && Object.keys(error.details.allowed_time).join(',')==='period');
+});

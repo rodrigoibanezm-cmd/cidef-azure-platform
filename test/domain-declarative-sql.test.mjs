@@ -10,6 +10,7 @@ function adapter(path,name,bindings={}) {
   const code=full.slice(at).replace('export async function '+name,'async function '+name);
   return new Function(...Object.keys(bindings),code+'\nreturn '+name+';')(...Object.values(bindings));
 }
+const evidenceRequestError = (code,details)=>Object.assign(new Error(code),{code,details});
 const validMonth = x => /^\d{4}-(0[1-9]|1[0-2])$/.test(x);
 
 test('SELL_OUT routes declarative filter and rejects unknown group',async()=>{
@@ -22,7 +23,7 @@ test('SELL_OUT routes declarative filter and rejects unknown group',async()=>{
 });
 test('TARGETS routes store-specific reference and rejects invalid month',async()=>{
   const fn=adapter('lib/data-floor/targetsCertifier.js','resolveTargetsObservation',{
-    observeTargetsEvidence:async v=>v
+    observeTargetsEvidence:async v=>v,evidenceRequestError
   });
   assert.deepEqual(await fn({measure:'VIN_TARGET',time:{period:'2026-08'},filters:{store_id:4}}),
     {measure:'VIN_TARGET',evidence_shape:'REFERENCE_OBSERVATION',period:'2026-08',filters:{store_id:4}});
@@ -85,7 +86,7 @@ test('INVENTORY declarative observation counts distinct current VIN and refuses 
 
 test('SALES bounded date ranges route directly to the existing certifier',async()=>{
   const fn=adapter('lib/data-floor/salesCertifier.js','resolveSalesObservation',{
-    DATA_SOURCE:'SALES',observeSalesEvidence:async v=>v
+    DATA_SOURCE:'SALES',observeSalesEvidence:async v=>v,evidenceRequestError
   });
   const filters={commercial_universe:'OWN_STORES',date_from:'2026-11-30',date_to:'2026-11-30'};
   const request={measure:'VIN_SALES',filters};
@@ -114,7 +115,7 @@ test('TARGETS total uses only published monthly rows and preserves store referen
   const body=full.slice(full.indexOf('export const DATA_SOURCE')).replace(/export /g,'');
   let rows=[{sucursal_id:'1',meta_vin:'12'},{sucursal_id:'2',meta_vin:8}];
   const calls=[];
-  const fn=new Function('queryDb',body+'\nreturn resolveTargetsObservation;')(async(sql,p)=>{calls.push({sql,p});return rows;});
+  const fn=new Function('queryDb','evidenceRequestError',body+'\nreturn resolveTargetsObservation;')(async(sql,p)=>{calls.push({sql,p});return rows;},evidenceRequestError);
   const request={measure:'VIN_TARGET',time:{period:'2026-08'}};
   const out=await fn(request);
   assert.equal(out.payload.value,20);
@@ -123,7 +124,7 @@ test('TARGETS total uses only published monthly rows and preserves store referen
   assert.deepEqual(calls[0].p,['2026-08-01']);
   rows=[{sucursal_id:'1',meta_vin:12,source:'official'}];
   assert.equal((await fn({...request,filters:{store_id:'1'}})).evidence_contract,'p1.reference_observation');
-  rows=[];await assert.rejects(fn(request),/TARGET_REFERENCE_NOT_FOUND/);
+  rows=[];await assert.rejects(fn(request),error=>error.code==='TARGET_REFERENCE_NOT_FOUND'&&error.details.next_action==='STOP');
   rows=[{sucursal_id:'1',meta_vin:1},{sucursal_id:'1',meta_vin:1}];
   await assert.rejects(fn(request),/AMBIGUOUS_TARGET_REFERENCE/);
 });
@@ -204,4 +205,15 @@ test('direct SALES observations avoid auxiliary fingerprints; legacy route retai
   assert.equal(historyCalls,0);
   assert.ok((await fn('legacy','SALES',{measure:'VIN_SALES',period:'2026-10'},options)).temporal_fingerprint);
   assert.equal(historyCalls,1);
+});
+
+test('SALES explicit cumulative without cutoff selects the existing certified cumulative producer',async()=>{
+  const fn=adapter('lib/data-floor/salesCertifier.js','resolveSalesObservation',{
+    DATA_SOURCE:'SALES',observeSalesEvidence:async v=>v,evidenceRequestError
+  });
+  const request={measure:'VIN_SALES',time:{period:'2026-12'},filters:{store_id:8}};
+  assert.deepEqual(await fn(request,'run','CUMULATIVE_PERIOD_OBSERVATION'),{
+    measure:'VIN_SALES',period:'2026-12',filters:{store_id:8},evidence_shape:'CUMULATIVE_PERIOD_OBSERVATION'});
+  await assert.rejects(fn({...request,group_by:['STORE']},'run','CUMULATIVE_PERIOD_OBSERVATION'),
+    error=>error.details?.next_action==='CORRECT_REQUEST');
 });
