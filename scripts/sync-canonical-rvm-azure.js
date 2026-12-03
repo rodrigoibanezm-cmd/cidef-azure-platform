@@ -1,4 +1,5 @@
 import { refreshDealerSellout } from '../lib/data-floor/refreshDealerSellout.js';
+import { syncVehiculosFromRvm } from '../lib/rvm/sync-vehiculos-rvm.js';
 import { fileURLToPath } from 'node:url';
 import { getAzurePool } from '../lib/azure-postgres.js';
 
@@ -10,8 +11,7 @@ const AUDIT_SQL = `
          count(*) FILTER (WHERE c.fecha_inscripcion_rvm IS NOT NULL)::int AS conflicts
   FROM public.vehiculos_raw r
   JOIN public.vehiculo_canonico c ON c.vin = upper(btrim(r.vin_chasis))
-  WHERE r.fecha_inscripcion_rvm IS NOT NULL
-    AND c.fecha_inscripcion_rvm IS DISTINCT FROM r.fecha_inscripcion_rvm
+  WHERE c.fecha_inscripcion_rvm IS DISTINCT FROM r.fecha_inscripcion_rvm
 `;
 
 export async function syncCanonicalRvm({ apply = false, pool = getAzurePool() } = {}) {
@@ -22,19 +22,19 @@ export async function syncCanonicalRvm({ apply = false, pool = getAzurePool() } 
     await client.query('BEGIN');
     await client.query("SET LOCAL statement_timeout = '120s'");
     await client.query("SET LOCAL lock_timeout = '5s'");
+    const execute = (sql, params = []) => client.query(sql, params).then(r => r.rows);
+    const vehicleSync = await syncVehiculosFromRvm(execute, { onlyChanged: true });
     const before = (await client.query(AUDIT_SQL)).rows[0];
-    if (before.conflicts !== 0) throw new Error('Conflicting non-null canonical RVM dates: investigate before applying');
     if (!apply) {
       await client.query('ROLLBACK');
-      return { mode: 'dry_run', before };
+      return { mode: 'dry_run', vehicleSync, before };
     }
     const updated = await client.query(`
       UPDATE public.vehiculo_canonico c
          SET fecha_inscripcion_rvm = r.fecha_inscripcion_rvm
         FROM public.vehiculos_raw r
        WHERE c.vin = upper(btrim(r.vin_chasis))
-         AND r.fecha_inscripcion_rvm IS NOT NULL
-         AND c.fecha_inscripcion_rvm IS NULL
+         AND c.fecha_inscripcion_rvm IS DISTINCT FROM r.fecha_inscripcion_rvm
       RETURNING c.vin
     `);
     const after = (await client.query(AUDIT_SQL)).rows[0];
@@ -43,7 +43,7 @@ export async function syncCanonicalRvm({ apply = false, pool = getAzurePool() } 
     }
     const sellout = await refreshDealerSellout((sql, params=[])=>client.query(sql,params).then(r=>r.rows));
     await client.query('COMMIT');
-    return { mode: 'apply', updated: updated.rowCount, before, after, sellout };
+    return { mode: 'apply', vehicleSync, updated: updated.rowCount, before, after, sellout };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;

@@ -13,6 +13,8 @@ on:
       - 'src/loaders/sales/sync-vehiculos-rvm.js'
       - 'test/sales-derived-orchestration.test.js'
       - 'test/sales-incremental-postgres.test.js'
+      - 'test/rvm-period-authority-postgres.test.js'
+      - 'lib/rvm/sync-vehiculos-rvm.js'
       - '.github/workflows/ci-sales-derived.yml'
   workflow_dispatch:
 permissions:
@@ -53,5 +55,13 @@ jobs:
         env:
           PG_TEST_DATABASE_URL: postgresql://fixture:fixture@localhost:5432/fixture
         run: node --test test/sales-derived-orchestration.test.js test/sales-source-refresh.test.js test/sales-incremental-postgres.test.js
+      - name: Reconciliación RVM en PostgreSQL aislado
+        env:
+          PG_TEST_DATABASE_URL: postgresql://fixture:fixture@localhost:5432/fixture
+        run: |
+          node --check lib/rvm/sync-vehiculos-rvm.js
+          node --check lib/motors/import-rvm.js
+          node --check scripts/sync-canonical-rvm-azure.js
+          node --test test/rvm-period-authority-postgres.test.js
       - name: Construir imagen local sin publicar ni ejecutar en Azure
         run: docker build -f Dockerfile.sales-refresh -t cidef-sales-derived-ci .

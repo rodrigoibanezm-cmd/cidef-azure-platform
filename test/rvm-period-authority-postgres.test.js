@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { syncVehiculosFromRvm } from '../lib/rvm/sync-vehiculos-rvm.js';
+import { syncVehiculosFromRvm as salesSync } from '../src/loaders/sales/sync-vehiculos-rvm.js';
+import { refreshDealerSellout } from '../lib/data-floor/refreshDealerSellout.js';
+
+test('RVM authority, stale preliminary removal, historical safety, SELL_OUT and idempotence', async () => {
+  const url = process.env.PG_TEST_DATABASE_URL;
+  assert.ok(url, 'Dedicated PostgreSQL fixture required');
+  const target = new URL(url);
+  assert.ok(['localhost','127.0.0.1'].includes(target.hostname) && target.pathname === '/fixture', 'Fixture only');
+  const client = new pg.Client({connectionString:url});
+  await client.connect();
+  const execute = async (sql, params=[]) => (await client.query(sql,params)).rows;
+  try {
+    await execute('BEGIN');
+    // Prior SALES fixture leaves tables behind; isolate this test transactionally.
+    await execute('DROP TABLE IF EXISTS public.vehiculos_raw, public.rvm_raw, public.vehiculo_canonico, public.dealer_monthly_sellout_snapshots');
+    await execute('CREATE TABLE public.vehiculos_raw (vin_chasis text PRIMARY KEY)');
+    await execute('CREATE TABLE public.rvm_raw (vin text, n_chasis text, fecha date, patente text, data_status text, snapshot_date date, fecha_ingesta timestamptz)');
+    await execute('CREATE TABLE public.vehiculo_canonico (vin text PRIMARY KEY, fecha_inscripcion_rvm date, dealer_group_id bigint, marca_raw text, canal_salida text, vendido boolean)');
+    await syncVehiculosFromRvm(execute,{onlyChanged:true});
+    await execute(`INSERT INTO public.vehiculos_raw(vin_chasis,fecha_inscripcion_rvm,patente_rvm,rvm_data_status) VALUES
+      ('A','2026-10-01','OLD','PRELIMINARY'), ('B','2026-10-01','OLD','PRELIMINARY'),
+      ('C','2026-11-01','OLD','PRELIMINARY'), ('D','2026-11-01','OLD','PRELIMINARY'),
+      ('E','2026-09-01','KEEP','CONSOLIDATED'), ('F','2026-08-01','KEEP','PRELIMINARY'),
+      ('G',NULL,NULL,NULL), ('H','2026-10-01','OLD','PRELIMINARY')`);
+    await execute(`INSERT INTO public.rvm_raw VALUES
+      ('A',NULL,'2026-10-01','OLD','PRELIMINARY','2026-10-18',now()),
+      ('B',NULL,'2026-10-02','NEW','CONSOLIDATED',NULL,now()),
+      ('C',NULL,'2026-11-01','OLD','PRELIMINARY','2026-11-10',now()),
+      ('D',NULL,'2026-11-03','NEW','PRELIMINARY','2026-11-20',now()),
+      ('E',NULL,'2026-11-04','NEW','PRELIMINARY','2026-11-20',now()),
+      (NULL,'G','2026-10-05','NEW','CONSOLIDATED',NULL,now()),
+      ('H',NULL,'2026-11-05','NEW','PRELIMINARY','2026-11-20',now())`);
+    await execute("INSERT INTO public.vehiculo_canonico SELECT vin_chasis,fecha_inscripcion_rvm,1,'FOTON','DEALER',true FROM public.vehiculos_raw");
+    assert.equal((await syncVehiculosFromRvm(execute,{onlyChanged:true})).rows_updated,6);
+    const rows = await execute("SELECT vin_chasis,fecha_inscripcion_rvm::text AS date,rvm_data_status AS status,patente_rvm AS plate FROM public.vehiculos_raw ORDER BY vin_chasis");
+    assert.deepEqual(rows.map(r=>[r.vin_chasis,r.date,r.status,r.plate]),[
+      ['A',null,null,null],['B','2026-10-02','CONSOLIDATED','NEW'],
+      ['C',null,null,null],['D','2026-11-03','PRELIMINARY','NEW'],
+      ['E','2026-09-01','CONSOLIDATED','KEEP'],['F','2026-08-01','PRELIMINARY','KEEP'],
+      ['G','2026-10-05','CONSOLIDATED','NEW'],['H','2026-11-05','PRELIMINARY','NEW']]);
+    assert.equal((await salesSync(execute,{onlyChanged:true})).rows_updated,0);
+    // Execute the actual canonical date update extracted from its existing refresh module.
+    const {readFile} = await import('node:fs/promises');
+    const source = await readFile(new URL('../lib/canonical/refresh-vehiculo-canonico-v01.js',import.meta.url),'utf8');
+    const statement = source.match(/WITH synced AS \(\s*UPDATE public\.vehiculo_canonico[\s\S]*?SELECT count\(\*\)::int AS updated FROM synced/);
+    assert.ok(statement);
+    assert.equal((await execute(statement[0]))[0].updated,6);
+    await refreshDealerSellout(execute);
+    assert.deepEqual(await execute("SELECT period,vin_count FROM public.dealer_monthly_sellout_snapshots ORDER BY period"),[
+      {period:'2026-08',vin_count:1},{period:'2026-09',vin_count:1},
+      {period:'2026-10',vin_count:2},{period:'2026-11',vin_count:2}]);
+  } finally { await client.query('ROLLBACK'); await client.end(); }
+});
