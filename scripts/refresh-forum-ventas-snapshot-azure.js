@@ -46,6 +46,30 @@ try{
   const cached=(await client.query("SELECT period,network,dimension,payload,sales_cutoff::text,forum_cutoff::text FROM forum_ventas_snapshot_v01 WHERE dimension='BUNDLE' AND period LIKE $1 ORDER BY network,period",[year+'-%'])).rows;
   const cache=indexCache(cached),dealerIdentities=await loadDealerIdentities(client);
   const metrics=[];
+  // SELL_OUT is already certified in P1; do not derive it from SALES facts.
+  // Its independent rows can be refreshed without rebuilding FORUM bundles.
+  const selloutPeriods=async()=> (await client.query(
+    "SELECT DISTINCT period FROM public.dealer_monthly_sellout_snapshots WHERE period LIKE $1 ORDER BY period",
+    [year+'-%'])).rows.map(r=>r.period).filter(p=>context.periods.includes(p));
+  const availableSellout=await selloutPeriods();
+  async function certifiedSellout(period) {
+    const fetched=await callCertified('data_fetch',{run_id,source:'SELL_OUT',filters:{period}});
+    const observed=await callCertified('data_observe',{run_id,source:'SELL_OUT',
+      measure:'VIN_SELL_OUT',period,dimension:'DEALER_BRAND',filters:{period}});
+    if(fetched.source!=='SELL_OUT'||fetched.dataset!=='DEALER_SELLOUT_SNAPSHOT'||
+       fetched.grain!=='DEALER_BRAND_MONTH'||!Array.isArray(fetched.rows)||
+       fetched.rows.length!==fetched.size?.filtered_n||observed.authority!=='P1_CERTIFIED'||
+       observed.status!=='CERTIFIED'||observed.source!=='SELL_OUT'||
+       observed.measure?.id!=='VIN_SELL_OUT'||observed.temporal?.period_identity!==period||
+       observed.dimensions?.dimension!=='DEALER_BRAND')throw new Error('SELLOUT_P1_INVALID');
+    const cells=rows=>rows.map(r=>[String(r.dealer_group_id),r.brand,Number(r.vin_count??r.value)])
+      .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    if(JSON.stringify(cells(fetched.rows))!==JSON.stringify(cells(observed.payload?.members??[])))
+      throw new Error('SELLOUT_P1_DIMENSION_PARITY_FAILED: '+period);
+    return {fetched,observed,signature:digest(fetched.rows)};
+  }
+  const selloutEvidence=new Map();
+  for(const period of availableSellout)selloutEvidence.set(period,await certifiedSellout(period));
   async function generate(label,ctx,options={}){
     const begin=Date.now(),m={label,mcp_calls:0,transport_attempts:0,by_tool:{}};
     const result=await generateBundles(ctx,{cache,run_id,dealerIdentities,...options,
@@ -84,8 +108,32 @@ try{
     await state({status:'BUILDING',source_signature:context.guard,sales_cutoff:sourceCutoffs.sales,forum_cutoff:sourceCutoffs.forum,run_id});
     result=await generate(forceFull?'full':'incremental',context,{forceFull});
   }
+  // Independent SELL_OUT dimension shares the existing atomic publication.
+  // Keep the source's registration-date semantics, P1 evidence and P3 run ID.
+  const selloutRows=[];
+  for(const [period,{fetched,observed,signature}] of selloutEvidence){
+    const cachedRow=(await client.query(
+      "SELECT period,network,dimension,payload,sales_cutoff::text,forum_cutoff::text FROM public.forum_ventas_snapshot_v01 WHERE period=$1 AND network='DEALERS' AND dimension='SELL_OUT'",
+      [period])).rows[0];
+    if(!forceFull && cachedRow?.payload?.source_signature===signature &&
+       cachedRow.payload?.evidence?.authority==='P1_CERTIFIED'){
+      selloutRows.push(cachedRow);
+    }else{
+      selloutRows.push({period,network:'DEALERS',dimension:'SELL_OUT',
+        sales_cutoff:sourceCutoffs.sales,forum_cutoff:sourceCutoffs.forum,
+        payload:{contract:CONTRACT,source:'SELL_OUT',measure:'VIN_SELL_OUT',
+          date_semantics:'fecha_inscripcion_rvm',grain:fetched.grain,
+          members:fetched.rows,total:observed.coverage.filtered_n,
+          evidence:observed,source_signature:signature,run_id}});
+    }
+  }
   const final=await captureDependencies(client,{year,cutoffs:await cutoffs(),engine});
   if(final.guard!==context.guard)throw new Error('SOURCE_CHANGED_DURING_GENERATION');
+  if(JSON.stringify(await selloutPeriods())!==JSON.stringify(availableSellout))
+    throw new Error('SELLOUT_PERIODS_CHANGED_DURING_GENERATION');
+  for(const [period,{signature}] of selloutEvidence)
+    if((await certifiedSellout(period)).signature!==signature)
+      throw new Error('SELLOUT_CHANGED_DURING_GENERATION: '+period);
   const finalContracts={};
   for(const source of ['SALES','FORUM'])finalContracts[source]=await callCertified('data_describe',{run_id,source});
   if(digest(finalContracts)!==digest(contracts))throw new Error('CONTRACT_CHANGED_DURING_GENERATION');
@@ -102,7 +150,7 @@ try{
       payload:{status:'READY',source_signature:context.guard,run_id,contract:CONTRACT,validation:result.validation,metrics,dependency_ms}};
     // All rows retain one publication generation for the existing history reader.
     // Unaffected payloads and original P3 provenance are preserved byte-for-byte.
-    await replaceSnapshot(client,[...result.rows,ready],run_id);
+    await replaceSnapshot(client,[...result.rows,...selloutRows,ready],run_id);
     console.log(JSON.stringify({event:'SNAPSHOT_PUBLISHED',run_id,rows:result.rows.length,metrics,dependency_ms,total_ms:Date.now()-started}));
   }else if(await snapshotHash()!==initialHash)throw new Error('READ_ONLY_SNAPSHOT_CHANGED');
   if(process.env.GITHUB_STEP_SUMMARY)await appendFile(process.env.GITHUB_STEP_SUMMARY,`\n## Forum snapshot ${compare?'parity comparison':publish?'publication':'validation'}\n\nDependency capture: ${dependency_ms} ms. Published: ${publish}.\n\n| Mode | Generation ms | MCP calls | Attempts | Rebuilt | Reused |\n|---|---:|---:|---:|---:|---:|\n${metrics.map(m=>`| ${m.label} | ${m.duration_ms} | ${m.mcp_calls} | ${m.transport_attempts} | ${m.rebuilt} | ${m.reused} |`).join('\n')}\n`);
