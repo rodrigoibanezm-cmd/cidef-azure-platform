@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'package.json'
+      - 'Dockerfile.sales-refresh'
       - 'lib/forum-snapshot/**'
       - 'scripts/refresh-forum-ventas-snapshot-azure.js'
       - 'test/forum-snapshot-incremental.test.js'
@@ -30,6 +32,10 @@ jobs:
       - name: Test incremental invalidation, parity and rollback
         if: ${{ !cancelled() }}
         run: node --test test/forum-ventas-snapshot.test.js test/forum-snapshot-incremental.test.js
+      - name: Verify local P1 runtime in derived image
+        run: |
+          docker build -f Dockerfile.sales-refresh -t cidef-forum-derived-ci .
+          docker run --rm --entrypoint node cidef-forum-derived-ci --input-type=module -e "await import('./lib/forum-snapshot/mcp.js'); await import('./scripts/semantic-sales-prototype.mjs')"
       - name: Compare full and incremental Forum snapshots without publishing
         if: github.event_name == 'workflow_dispatch'
         env:

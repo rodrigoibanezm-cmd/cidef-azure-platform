@@ -20,4 +20,4 @@ jobs:
       - name: Build isolated image (no push or deployment)
         run: docker build --file Dockerfile.sales-loader --tag cidef-azure-sales-loader:ci .
       - name: Verify image entrypoint and syntax
-        run: docker run --rm --entrypoint node cidef-azure-sales-loader:ci --check src/loaders/ventas-raw.js
+        run: docker run --rm --entrypoint node cidef-azure-sales-loader:ci --check scripts/refresh-sales-sources-azure.js
