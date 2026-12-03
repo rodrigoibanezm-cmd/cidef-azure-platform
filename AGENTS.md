@@ -1,5 +1,11 @@
 # Agent rules — CIDEF Azure
 
+## RVM — reconciliación por período (2026-12-03, rama aislada, NO desplegada)
+- Diagnóstico RAW: octubre 2026, tres VIN DEALER FOTON presentes únicamente en preliminar y ausentes del consolidado; SELL_OUT 440 vs cruce consolidado 437. No confundir vehículos de mercado ajenos al inventario con errores de identidad.
+- Resolver autoridad por mes de fecha de inscripción (consolidado si existe; si no, último snapshot preliminar), antes de unir por VIN. Retirar estados preliminares sin respaldo en períodos con fuente vigente; conservar consolidados históricos frente a preliminares y períodos sin fuente.
+- Loader SALES reutiliza la sincronización RVM; consolidado completo dispara reconciliación RAW, refresh canónico propaga fechas nulas y script manual existente sincroniza RAW/canónico/SELL_OUT dentro de transacción con rollback en dry-run. No ejecutar apply sin autorización de producción.
+- Rama necesaria porque main dispara deploy automático por cambios lib/. Pendientes pruebas PostgreSQL aisladas, revisión de impacto y conciliación P1 posterior a despliegue autorizado. No presentar cambios como certificados ni desplegados.
+
 ## Principios prioritarios (antes de cualquier cambio)
 1. La mejor solución es la más simple.
 2. No complejizar problemas simples.
