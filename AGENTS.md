@@ -16,6 +16,11 @@
 - Mantener AGENTS.md y la documentación de handoff actualizados para continuar en otro chat. Entregar resultados, faltantes y evidencia, sin solicitar autorización por archivo/commit/prueba.
 - Priorizar cambios pequeños y verificables, pruebas proporcionadas al riesgo y commits claros. El límite anterior de dos archivos y ejecución separada de cada microcambio no restringe un objetivo completo expresamente autorizado; el despliegue permanece separado.
 
+## Publicador FORUM — P1 local (2026-12-03, pendiente de validación/despliegue)
+- La ejecución Azure `wmz73me` terminó con exit 1 por `P1_TRANSPORT data_fetch 2026-11-30: CERTIFIED_HTTP_503`, conservando el snapshot previo. FORUM batch funcionó (96 observaciones, 2 consultas, 8074 ms).
+- Commit `a0af16c`: adaptador local en `lib/forum-snapshot/mcp.js`, reutilizando registry P1, SALES batch y journal P3 sin HTTP; Dockerfile incluye el módulo de selección SALES requerido. No modifica certificadores ni activa SQL-first. CI SALES derivadas aprobado; primer CI FORUM detectó dependencia zod ausente. Se incorpora la misma versión 3.25.76 que usa motor-test-azure.
+- Pendiente: CI FORUM verde, comparación existente contra Azure sin publicar y autorización específica de despliegue. No afirmar paridad real del adaptador local ni snapshot actualizado antes de esas verificaciones.
+
 ## Contrato de interpretación comercial del MCP — 2026-12-02
 - `lib/mcp/server.js`: instrucciones del servidor y descripción pública `data_query` comparten una regla transversal: responder con la medida solicitada y su payload certificado; coverage, quality, lineage y conteos de filas son diagnósticos técnicos, no métricas comerciales, incluso si se etiquetan como reconocidos o excluidos. No inferir causas ni significado comercial de esos conteos. Exponer diagnósticos solo por solicitud o cuando limiten materialmente la validez; nunca ocultar certificación parcial o fallida.
 - Se conserva íntegra la evidencia, su forma, los handlers, P1/P2/P3 y las referencias. Validación en el test de listado MCP existente; despliegue separado y validación en Claude pendientes.
