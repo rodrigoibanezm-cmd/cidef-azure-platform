@@ -56,3 +56,24 @@ test('legacy SALES dataset never loads VIN candidates without partial evidence',
   assert.deepEqual(calls[0],{preparation:[]});
   assert.equal(calls.length,2);
 });
+
+test('bounded SALES recognition scopes null VIN rows per exact period, preserving VIN history', async () => {
+  const { scopeNullVinRows } = await import('../lib/data-floor/sales/recognition.js');
+  const rows = [
+    {id:1,nro_vin_chasis:null,fecha_factura:'2023-03-26'},
+    {id:2,nro_vin_chasis:'VIN-A',fecha_factura:'2023-03-26'},
+    {id:3,nro_vin_chasis:'VIN-A',fecha_factura:'2026-11-15'},
+    {id:4,nro_vin_chasis:' ',fecha_factura:'11/15/26'},
+    {id:5,nro_vin_chasis:null,fecha_factura:'2026-10-31'},
+    {id:6,nro_vin_chasis:'',fecha_factura:'2026-11-30 23:59:59'},
+    {id:7,nro_vin_chasis:null,fecha_factura:'2026-12-01'},
+    {id:8,nro_vin_chasis:null,fecha_factura:'invalid'},
+  ];
+  const ids = filters => scopeNullVinRows(rows, filters).map(row => row.id);
+  assert.deepEqual(ids({date_from:'2026-11-01',date_to:'2026-11-30'}),[2,3,4,6,8]);
+  assert.deepEqual(ids({date_from:'2026-12-01',date_to:'2026-12-31'}),[2,3,7,8]);
+  assert.deepEqual(ids({date_from:'2026-11-15',date_to:'2026-11-15'}),[2,3,4,8]);
+  assert.deepEqual(ids({date_from:'2026-10-01',date_to:'2026-12-31'}),[2,3,4,5,6,7,8]);
+  assert.deepEqual(ids({date_from:'2023-03-01',date_to:'2023-03-31'}),[1,2,3,8]);
+  assert.equal(scopeNullVinRows(rows,null),rows);
+});
