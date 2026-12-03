@@ -32,7 +32,7 @@ function fixture(){
     const label=a.dimension==='BRAND'?'FOTON':a.dimension==='STORE'?'STORE':'DEALER';
     return {authority:'P1_CERTIFIED',coverage:{complete:true},payload:{members:count?[{member_id:label,member_label:label,value:count}]:[]},evidence_id:String(calls.length)};
   };
-  const run=(extra={})=>generateBundles(context,{log:()=>{},run_id:'fixture',dealerIdentities:new Map(),callCertified,...extra});
+  const run=(extra={})=>generateBundles(context,{log:()=>{},run_id:'fixture',dealerIdentities:new Map(),callCertified,observeForumBatch:null,...extra});
   return {context,facts,refresh,quotations,calls,run};
 }
 
@@ -212,4 +212,39 @@ test('FORUM dated batch shares each dimensional identity query across measures a
   assert.deepEqual(get('2026-02','UFIS','STORE').payload.members,[]);
   await assert.rejects(observeForumMany({...input,measures:['PRECURSE']},async()=>{throw Error('should not query');}),/FORUM_BATCH_REQUIRES_DATED_MEASURES/);
   await assert.rejects(observeForumMany({...input,periods:[{period:'2026-02',cutoff:'2026-03-01'}]},async()=>{throw Error('should not query');}),/INVALID_FORUM_CUTOFF/);
+});
+
+test('publisher batches only invalidated FORUM scopes and preserves full snapshot parity',async()=>{
+  const f=fixture(),full=await f.run({forceFull:true});
+  f.calls.length=0;
+  const batches=[];
+  const batch=async input=>{
+    batches.push(input);
+    const results=input.periods.flatMap(({period,cutoff})=>input.measures.flatMap(measure=>input.dimensions.map(dimension=>{
+      const prior=full.rows.find(r=>r.network===input.filters.network[0]&&r.period===period).payload.forum_p1[measure].dimensions[dimension];
+      return {operation:{period,measure,dimension},evidence:{...structuredClone(prior),source:'FORUM',measure:{id:measure},dimensions:{group_by:dimension},
+        temporal:{period_from:period,period_to:period,to:cutoff},universe:input.filters}};
+    })));
+    return {results,execution:{query_count:input.dimensions.length,elapsed_ms:1}};
+  };
+  const actual=await f.run({forceFull:true,observeForumBatch:batch});
+  assert.equal(batches.length,2);
+  assert.equal(actual.stats.forum_batch_sql_queries,4);
+  assert.equal(f.calls.filter(c=>c.name==='data_observe').length,0);
+  // The mock legacy evidence lacks metadata returned by real P1; compare
+  // all business payloads and the complete shape after enriching the mock.
+  const expected=structuredClone(full.rows);
+  for(const row of expected)for(const h of [row.payload,...row.payload.history]){
+    const forum=h.forum_p1||h.forum;
+    const period=h.period||row.period,cutoff=h.forum_cutoff||row.forum_cutoff;
+    for(const [measure,entry] of Object.entries(forum))for(const [dimension,e] of Object.entries(entry.dimensions)){
+      Object.assign(e,{source:'FORUM',measure:{id:measure},dimensions:{group_by:dimension},temporal:{period_from:period,period_to:period,to:cutoff},universe:{network:[row.network]}});
+    }
+  }
+  assertSnapshotParity(actual.rows,expected);
+  batches.length=0;f.calls.length=0;
+  const warm=await f.run({cache:indexCache(actual.rows),observeForumBatch:batch});
+  assert.equal(batches.length,0);assert.equal(f.calls.length,0);assert.equal(warm.stats.reused,6);
+  f.quotations['2026-02']=1;f.refresh();
+  await assert.rejects(f.run({cache:indexCache(actual.rows),observeForumBatch:async()=>({results:[],execution:{query_count:0}})}),/FORUM_BATCH_INCOMPLETE/);
 });
