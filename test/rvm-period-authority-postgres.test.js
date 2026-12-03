@@ -15,6 +15,8 @@ test('RVM authority, stale preliminary removal, historical safety, SELL_OUT and 
   const execute = async (sql, params=[]) => (await client.query(sql,params)).rows;
   try {
     await execute('BEGIN');
+    // Prior SALES fixture leaves tables behind; isolate this test transactionally.
+    await execute('DROP TABLE IF EXISTS public.vehiculos_raw, public.rvm_raw, public.vehiculo_canonico, public.dealer_monthly_sellout_snapshots');
     await execute('CREATE TABLE public.vehiculos_raw (vin_chasis text PRIMARY KEY)');
     await execute('CREATE TABLE public.rvm_raw (vin text, n_chasis text, fecha date, patente text, data_status text, snapshot_date date, fecha_ingesta timestamptz)');
     await execute('CREATE TABLE public.vehiculo_canonico (vin text PRIMARY KEY, fecha_inscripcion_rvm date, dealer_group_id bigint, marca_raw text, canal_salida text, vendido boolean)');
