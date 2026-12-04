@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {authorized,projectSnapshot,readSnapshot,handleSalesforceSnapshot} from './salesforce-snapshot.js';
+const secret='x'.repeat(40);
+const fact={sale_date:'2026-12-02',store_id:'21',seller_id:'80',brand_id:71,model_id:84,quantity:1,vin:'SECRET',rut:'SECRET'};
+const sample=()=>({period:'2026-12',sales_cutoff:'2026-12-03',generation_id:'g',updated_at:'2026-12-04',payload:{contract:'forum.ventas.snapshot.v1',run_id:'r',facts:[fact],sales_p1:{period:'2026-12',cutoff:'2026-12-03',commercial_universe:'OWN_STORES',results:[{operation:{kind:'TOTAL'},evidence:{authority:'P1_CERTIFIED',measure:{id:'VIN_SALES'},evidence_id:'e',temporal:{date_from:'2026-12-01',date_to:'2026-12-03'},coverage:{quality:{validation:{valid:true}}},payload:{value:1}}}]}}});
+test('institutional credential required',()=>{assert(authorized('Bearer '+secret,secret));assert(!authorized('Bearer wrong',secret));assert(!authorized(undefined,secret));assert(!authorized('Bearer x','x'));});
+test('projection reconciles and excludes private data',()=>{const p=projectSnapshot(sample());assert.equal(p.total,1);assert.equal(p.rows[0].seller_id,'80');assert(!JSON.stringify(p).includes('SECRET'));});
+test('rejects uncertified or inconsistent snapshots',()=>{let r=sample();r.payload.facts=[];assert.throws(()=>projectSnapshot(r),/PARITY/);r=sample();r.payload.sales_p1.results[0].evidence.authority='P1_PARTIAL_SOURCE';assert.throws(()=>projectSnapshot(r),/INVALID/);});
+test('missing historical month explicit; family current master',async()=>{const pool={query:async(sql)=>({rows:sql.includes('forum_ventas_snapshot')?[sample()]:[{model_id:'84',familia:'SUV'}]})};const p=await readSnapshot(pool,'2026-12',2);assert.deepEqual(p.missing_periods,['2026-11']);assert.equal(p.model_families[0].familia,'SUV');assert.equal(p.limitations.forecast,'UNAVAILABLE_P2');});
+test('disabled or unauthorized does not touch database',async()=>{for(const [s,header,code] of [['',null,503],[secret,'Bearer wrong',401]]){await handleSalesforceSnapshot({headers:{authorization:header}},null,{secret:s,pool:()=>{throw Error('unexpected DB')},sendJson:(r,status)=>assert.equal(status,code)});}});
+test('reject non-GET and invalid request before database',async()=>{for(const [method,url,code] of [['POST','/',405],['GET','/?period=invalid',400]])await handleSalesforceSnapshot({method,url,headers:{authorization:'Bearer '+secret}},null,{secret,pool:()=>{throw Error('unexpected DB')},sendJson:(r,status)=>assert.equal(status,code)});});

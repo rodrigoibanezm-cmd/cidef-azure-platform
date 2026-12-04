@@ -29,6 +29,9 @@ jobs:
       - name: Install MCP client for smoke test
         run: npm install --no-save --no-package-lock --ignore-scripts @modelcontextprotocol/sdk@1.26.0
 
+      - name: Validate Salesforce snapshot contract (no DB)
+        run: node --test motor-test-azure/salesforce-snapshot.test.js
+
       - name: Build independent motor-test image
         run: docker build --file Dockerfile.motor-test-azure --tag cidef-motor-test-azure:smoke .
 

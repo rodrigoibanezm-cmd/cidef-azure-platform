@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {handleSalesforceSnapshot} from './salesforce-snapshot.js';
 import { z } from 'zod';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { closeAzurePool, getAzurePool } from '../lib/azure-postgres.js';
@@ -38,6 +39,10 @@ function sendJson(res, statusCode, value, headers = {}) {
 
 const httpServer = http.createServer(async (req, res) => {
   const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+
+  if (pathname === '/api/salesforce/commercial-snapshot') {
+    return handleSalesforceSnapshot(req,res,{pool:getAzurePool,sendJson});
+  }
 
   if (req.method === 'GET' && pathname === '/healthz') {
     return sendJson(res, 200, { status: 'ok' });

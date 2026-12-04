@@ -352,3 +352,6 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 - Existing read-only gate compares original/new complete SKU evidence via EXCEPT ALL in one statement, for full, empty candidate and six-month candidate scopes, then logs old/new timings; existing P1 VIN parity and fingerprint checks remain. No production deploy; use existing guard.
 
 - First gate 46664009323 failed before SQL execution because documentation was accidentally appended to the test file. Moved it to AGENTS.md; no SQL change.
+
+## Salesforce integration (2026-12-04)
+- See docs/SALESFORCE-COMMERCIAL-SNAPSHOT.md. Institutional read-only route, disabled without dedicated secret, reuses published FORUM P1 snapshot; no recomputation or RAW business query. P2 and NV explicitly unavailable, calendar-month SALES contract preserved. Existing routes unchanged; CI only, deployment separate.

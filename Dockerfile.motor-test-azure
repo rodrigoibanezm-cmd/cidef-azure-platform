@@ -10,6 +10,7 @@ COPY scripts/semantic-sales-prototype.mjs ./scripts/semantic-sales-prototype.mjs
 COPY motor-test-azure/server.js ./motor-test-azure/server.js
 COPY motor-test-azure/sales-sql-first-validate.js ./motor-test-azure/sales-sql-first-validate.js
 COPY motor-test-azure/como-vamos.js ./motor-test-azure/como-vamos.js
+COPY motor-test-azure/salesforce-snapshot.js ./motor-test-azure/salesforce-snapshot.js
 USER node
 EXPOSE 3000
 CMD ["node", "motor-test-azure/server.js"]
