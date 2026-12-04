@@ -5,21 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const expectedTools = [
-  'data_describe',
-  'data_inspect',
-  'data_fetch',
-  'data_resolve',
-  'data_observe',
-  'crm_observe_many',
-  'sales_observe_many',
-  'sales_observe_windows',
-  'p2_discover',
-  'p2_describe',
-  'p2_execute',
-  'research',
-  'run_trace',
-];
+const expectedTools = ['data_query', 'p2_discover', 'p2_describe', 'p2_execute', 'run_trace'];
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
