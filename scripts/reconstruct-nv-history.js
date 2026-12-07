@@ -122,6 +122,7 @@ function selfTest(){
   assert.throws(()=>days('2026-02-30','2026-03-01'));
   console.log('NV reconstruction self-test passed');
 }
+let stage='initialization',activeDate=null;
 async function main(){
   const [from,to,output]=process.argv.slice(2);
   const expected=days(from,to);
@@ -136,6 +137,7 @@ async function main(){
   }};
   const container=new BlobServiceClient('https://cidefprodstorage.blob.core.windows.net',credential).getContainerClient('cidef');
   const candidates=new Map();
+  stage='list_blobs';
   for await(const blob of container.listBlobsFlat({prefix:PREFIX})){
     const date=sourceDate(blob.name);
     if(!date||date<from||date>to)continue;
@@ -150,12 +152,16 @@ async function main(){
     for(const date of expected){
       const keys=candidates.get(date);if(!keys)continue;
       // Deterministic order; same-day aliases must represent the same normalized observations.
+      activeDate=date;
       keys.sort();
       let key,p,buf,sheet;const aliases=[];
       for(const candidate of keys){
+        stage='blob_properties';
         const blob=container.getBlobClient(candidate),props=await blob.getProperties();
         if(!props.etag||!props.contentLength)throw Error('Empty/unversioned NV source');
+        stage='download_blob';
         const bytes=await blob.downloadToBuffer(undefined,undefined,{conditions:{ifMatch:props.etag}});
+        stage='parse_nv_sheet';
         const parsed=normalizeSheet(parseSheet(bytes,'Hoja1'));
         aliases.push({key:candidate,etag:props.etag,sha256:createHash('sha256').update(bytes).digest('hex')});
         if(!sheet){key=candidate;p=props;buf=bytes;sheet=parsed;continue;}
@@ -169,6 +175,7 @@ async function main(){
       const source={key,etag:p.etag,last_modified:p.lastModified?.toISOString(),size:p.contentLength,
         sha256:createHash('sha256').update(buf).digest('hex'),aliases};
       const pending=[];
+      stage='observe_nv';
       previous=observe(previous,sheet.notes,date,previousDate,source,e=>{events++;if(stream)pending.push(e);});
       if(stream){
         if(!stream.write(JSON.stringify({event:'SOURCE_MANIFEST',source_date:date,source,rows:sheet.included,notes:sheet.notes.size})+'\n'))await once(stream,'drain');
@@ -194,8 +201,15 @@ async function main(){
   }catch(err){
     if(stream)stream.destroy();
     // Errors can include source cell values. Never print those in public Actions.
-    throw Error('NV reconstruction failed; output must not be used');
+    throw err;
   }
 }
 if(process.argv[2]==='--self-test')selfTest();
-else await main().catch(()=>{console.error('NV reconstruction failed; check source access, schema and integrity');process.exitCode=1;});
+else await main().catch(err=>{
+  // Allow only safe machine codes, never arbitrary error messages, tokens or cell values.
+  const rawCode=err?.code??err?.details?.errorCode;
+  const code=typeof rawCode==='string'&&/^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(rawCode)?rawCode:null;
+  const status=Number.isInteger(err?.statusCode)?err.statusCode:null;
+  console.error(JSON.stringify({status:'NV_RECONSTRUCTION_FAILED',stage,source_date:activeDate,http_status:status,error_code:code}));
+  process.exitCode=1;
+});
