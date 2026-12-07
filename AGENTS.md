@@ -355,3 +355,9 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 
 ## Salesforce integration (2026-12-04)
 - See docs/SALESFORCE-COMMERCIAL-SNAPSHOT.md. Institutional read-only route, disabled without dedicated secret, reuses published FORUM P1 snapshot; no recomputation or RAW business query. P2 and NV explicitly unavailable, calendar-month SALES contract preserved. Existing routes unchanged; CI only, deployment separate.
+
+## P2 estadístico — 2026-12-07 (prototipo aislado)
+- `lib/p2/statistics/dependencies.py`: núcleo Python 3.10+ con JSON stdin/stdout, sin dependencias externas ni DB. Pearson contemporáneo y desfasado por fecha real, pares válidos, ausencias y series constantes explícitas; un scope por llamada. `min_pairs` default 20 es un parámetro exploratorio, no umbral comercial validado.
+- Ejecutar `python3 lib/p2/statistics/dependencies.py --self-test`. Prueba sintética local: desfase conocido de 3 días, ausencias, serie constante, muestra insuficiente y duplicados. No evidencia comercial real ni causalidad, significancia o pronóstico certificado.
+- No registrar ACTIVE todavía: falta contrato de entrada temporal certificado y adaptador JS que conserve referencias P1/P3, con validación de alcance, corte y disponibilidad as-of. PRECURSE es snapshot, no inventar serie histórica; ENF/NV requieren verificar autoridad y reconstrucción. Después incorporar CHAID/CART y validar temporalmente, sin reimplementar P2 existente.
+- Sin cambios a runtime, Docker, datos o workflows; sin despliegue. Referencia funcional: `cidef-inteligencia-comercial` staging `docs/proyecciones-power-bi.md`.
