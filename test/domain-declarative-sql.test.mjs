@@ -276,7 +276,7 @@ test('FORUM daily availability rejects future and distinguishes loaded zero, cur
   const event=full.slice(full.indexOf('function eventBounds('),full.indexOf('// Reuse the exact dimensional event rules'));
   const validDate=v=>typeof v==='string'&&/^\\d{4}-\\d{2}-\\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
   const bounds=p=>({from:p+'-01',to:new Date(Date.UTC(+p.slice(0,4),+p.slice(5),0)).toISOString().slice(0,10)});
-  const check=new Function('validDate','bounds','iso','evidenceRequestError',event+helper+'\\nreturn forumAvailability;'.replace('\\\\n','\\n'))(validDate,bounds,v=>v,evidenceRequestError);
+  const check=new Function('validDate','bounds','iso','evidenceRequestError',event+helper+'\nreturn forumAvailability;')(validDate,bounds,v=>v,evidenceRequestError);
   let through='2026-12-06';const now=new Date('2026-12-07T13:00:00Z');
   const q=async sql=>{assert.match(sql,/complete_snapshots/);assert.match(sql,/certification/);return [{through}];};
   const monthly={period:'2026-12'};const day=d=>({date_from:d,date_to:d});
