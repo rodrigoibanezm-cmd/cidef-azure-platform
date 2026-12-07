@@ -19,6 +19,14 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const iso = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) &&
   Number.isFinite(Date.parse(d+'T00:00:00Z')) &&
   new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+function sourceDate(key) {
+  if(!key.startsWith(PREFIX))return null;
+  const suffix=key.slice(PREFIX.length);
+  const m=suffix.match(/^(\d{4})_(\d{2})_(\d{2})\.xlsx$/)??suffix.match(/^(\d{4})(\d{2})(\d{2})\.xlsx$/);
+  if(!m)return null;
+  const d=m.slice(1).join('-');
+  return iso(d)?d:null;
+}
 function days(from,to) {
   if (!iso(from)||!iso(to)||from>to) throw Error('Invalid date range');
   const n=(Date.parse(to)-Date.parse(from))/86400000+1;
@@ -83,9 +91,19 @@ function observe(previous, current, date, previousDate, source, emit) {
   }
   return next;
 }
+function equivalentSnapshots(a,b){
+  return a.unresolved===0 && b.unresolved===0 && a.notes.size===b.notes.size &&
+    [...a.notes].every(([id,state])=>b.notes.get(id)?.sig===state.sig);
+}
 function selfTest(){
+  assert.equal(sourceDate(PREFIX+'20260813.xlsx'),'2026-08-13');
+  assert.equal(sourceDate(PREFIX+'2026_08_13.xlsx'),'2026-08-13');
+  assert.equal(sourceDate(PREFIX+'2026_08_13_1.xlsx'),null);
+  assert.equal(sourceDate(PREFIX+'20260230.xlsx'),null);
   const row=(id,receipt=null,amount=null)=>FIELDS.map(k=>({nota_de_venta:id,desc_mae_marca:'FOTON',numero_recibo:receipt,importe:amount})[k]??null);
   const a=normalizeSheet({columns:FIELDS,rows:[row('1'),row('1'),row('2','4','100')]});
+  assert.equal(equivalentSnapshots(a,normalizeSheet({columns:FIELDS,rows:[row('2','4','100'),row('1')]})),true);
+  assert.equal(equivalentSnapshots(a,normalizeSheet({columns:FIELDS,rows:[row('2','4','101'),row('1')]})),false);
   assert.equal(a.notes.size,2);assert.equal(a.duplicates,1);
   assert.equal(a.notes.get('1').abono,false);assert.equal(a.notes.get('2').abono,true);
   const events=[];let prev=observe(new Map(),a.notes,'2026-06-01',null,{},e=>events.push(e));
@@ -119,11 +137,10 @@ async function main(){
   const container=new BlobServiceClient('https://cidefprodstorage.blob.core.windows.net',credential).getContainerClient('cidef');
   const candidates=new Map();
   for await(const blob of container.listBlobsFlat({prefix:PREFIX})){
-    const m=blob.name.slice(PREFIX.length).match(/^(\d{4}_\d{2}_\d{2})\.xlsx$/);
-    if(!m)continue; // do not silently substitute intraday numbered files
-    const date=m[1].replaceAll('_','-');
-    if(!iso(date)||date<from||date>to)continue;
-    candidates.set(date,blob.name);
+    const date=sourceDate(blob.name);
+    if(!date||date<from||date>to)continue;
+    if(!candidates.has(date))candidates.set(date,[]);
+    candidates.get(date).push(blob.name);
   }
   if(!candidates.size)throw Error('No daily NV sources found in requested range');
   const missing=expected.filter(d=>!candidates.has(d));
@@ -131,15 +148,26 @@ async function main(){
   let previous=new Map(),previousDate=null,events=0,rows=0,duplicates=0,unresolved=0,conflicts=0;
   try{
     for(const date of expected){
-      const key=candidates.get(date);if(!key)continue;
-      const blob=container.getBlobClient(key),p=await blob.getProperties();
-      if(!p.etag||!p.contentLength)throw Error('Empty/unversioned NV source');
-      const buf=await blob.downloadToBuffer(undefined,undefined,{conditions:{ifMatch:p.etag}});
-      const sheet=normalizeSheet(parseSheet(buf,'Hoja1'));
+      const keys=candidates.get(date);if(!keys)continue;
+      // Deterministic order; same-day aliases must represent the same normalized observations.
+      keys.sort();
+      let key,p,buf,sheet;const aliases=[];
+      for(const candidate of keys){
+        const blob=container.getBlobClient(candidate),props=await blob.getProperties();
+        if(!props.etag||!props.contentLength)throw Error('Empty/unversioned NV source');
+        const bytes=await blob.downloadToBuffer(undefined,undefined,{conditions:{ifMatch:props.etag}});
+        const parsed=normalizeSheet(parseSheet(bytes,'Hoja1'));
+        aliases.push({key:candidate,etag:props.etag,sha256:createHash('sha256').update(bytes).digest('hex')});
+        if(!sheet){key=candidate;p=props;buf=bytes;sheet=parsed;continue;}
+        if(!equivalentSnapshots(sheet,parsed)){
+          console.error(JSON.stringify({status:'CONFLICTING_DAILY_NV_SOURCES',source_date:date,keys}));
+          throw Error('Conflicting same-day NV sources');
+        }
+      }
       rows+=sheet.included;duplicates+=sheet.duplicates;unresolved+=sheet.unresolved;
       conflicts += [...sheet.notes.values()].filter(s=>s.identity_conflict).length;
       const source={key,etag:p.etag,last_modified:p.lastModified?.toISOString(),size:p.contentLength,
-        sha256:createHash('sha256').update(buf).digest('hex')};
+        sha256:createHash('sha256').update(buf).digest('hex'),aliases};
       const pending=[];
       previous=observe(previous,sheet.notes,date,previousDate,source,e=>{events++;if(stream)pending.push(e);});
       if(stream){
@@ -151,7 +179,7 @@ async function main(){
     if(stream){stream.end();await finished(stream);}
     // Public Actions logs: coverage only; never output customer, NV, VIN or receipt data.
     console.log(JSON.stringify({status:'RECONSTRUCTED_RESEARCH_ONLY',from,to,expected_days:expected.length,
-      source_days:candidates.size,first_source:[...candidates.keys()].sort()[0],last_source:previousDate,
+      source_files:[...candidates.values()].reduce((n,keys)=>n+keys.length,0),source_days:candidates.size,first_source:[...candidates.keys()].sort()[0],last_source:previousDate,
       missing_source_days:missing,parsed_rows:rows,distinct_nv:previous.size,change_events:events,
       exact_duplicate_rows:duplicates,unresolved_nv_rows:unresolved,identity_conflict_observations:conflicts,
       temporal_semantics:'SOURCE_FILENAME_DATE_NOT_VERIFIED_AVAILABLE_AT',persistent_output:Boolean(stream),
