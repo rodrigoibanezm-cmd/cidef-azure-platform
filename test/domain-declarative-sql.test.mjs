@@ -135,9 +135,9 @@ test('FORUM daily and multi-month event totals use existing SQL and exact bounds
   const validDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
   const bounds=p=>({from:p+'-01',to:new Date(Date.UTC(+p.slice(0,4),+p.slice(5),0)).toISOString().slice(0,10)});
   const bindings={validDate,bounds,iso:v=>v,norm:v=>String(v).toUpperCase(),DATA_SOURCE:'FORUM',CERTIFIER_VERSION:'test',
-    MEASURES:['QUOTATIONS','CURSES','UFIS','PRECURSE','OPERATION_STATES'],DIMENSIONS:{MODEL:'modelo_vehiculo'},DIMENSION_LABEL_REPAIRS:{},
+    evidenceRequestError,MEASURES:['QUOTATIONS','CURSES','UFIS','PRECURSE','OPERATION_STATES'],DIMENSIONS:{MODEL:'modelo_vehiculo'},DIMENSION_LABEL_REPAIRS:{},
     normalizedFilters:({filters})=>filters,where:()=>({sql:'',params:[]}),lineage:()=>({}),
-    queryDb:async(sql,p)=>{calls.push({sql,p});return sql.includes('max(last_snapshot_date)')?[{d:'2026-11-30'}]:[{value:7,member_label:'MODEL A'}];}};
+    queryDb:async(sql,p)=>{calls.push({sql,p});return sql.includes('complete_snapshots')?[{through:'2026-11-30'}]:sql.includes('max(last_snapshot_date)')?[{d:'2026-11-30'}]:[{value:7,member_label:'MODEL A'}];}};
   const fn=new Function(...Object.keys(bindings),body+'\nreturn resolveForumObservation;')(...Object.values(bindings));
   const filters={date_from:'2026-11-30',date_to:'2026-11-30'};
   const req={measure:'QUOTATIONS',filters};
@@ -268,4 +268,26 @@ test('SALES availability uses full load N-1 rather than transaction dates',async
   await assert.rejects(check(daily('2026-12-06'),query,now),e=>e.code==='SALES_NOT_AVAILABLE');
   load=null;
   await assert.rejects(check(month,query,now),e=>e.code==='SALES_NOT_AVAILABLE');
+});
+
+test('FORUM daily availability rejects future and distinguishes loaded zero, current and stale coverage',async()=>{
+  const full=source('lib/data-floor/forum/observations.js');
+  const helper=full.slice(full.indexOf('async function forumAvailability('),full.indexOf('export async function resolveForumObservation('));
+  const event=full.slice(full.indexOf('function eventBounds('),full.indexOf('// Reuse the exact dimensional event rules'));
+  const validDate=v=>typeof v==='string'&&/^\\d{4}-\\d{2}-\\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  const bounds=p=>({from:p+'-01',to:new Date(Date.UTC(+p.slice(0,4),+p.slice(5),0)).toISOString().slice(0,10)});
+  const check=new Function('validDate','bounds','iso','evidenceRequestError',event+helper+'\\nreturn forumAvailability;'.replace('\\\\n','\\n'))(validDate,bounds,v=>v,evidenceRequestError);
+  let through='2026-12-06';const now=new Date('2026-12-07T13:00:00Z');
+  const q=async sql=>{assert.match(sql,/complete_snapshots/);assert.match(sql,/certification/);return [{through}];};
+  const monthly={period:'2026-12'};const day=d=>({date_from:d,date_to:d});
+  const run=input=>check(input,'UFIS',q,now);
+  assert.equal((await run(monthly)).observed_through,'2026-12-06');
+  assert.equal((await run(monthly)).status,'AVAILABLE');
+  assert.equal((await run(monthly)).period_complete,false);
+  assert.equal((await run(day('2026-12-06'))).status,'AVAILABLE');
+  await assert.rejects(run(day('2026-12-07')),e=>e.code==='FORUM_NOT_AVAILABLE');
+  await assert.rejects(run({period:'2027-01'}),e=>e.code==='FORUM_NOT_AVAILABLE');
+  through='2026-12-05';assert.equal((await run(monthly)).status,'STALE');
+  await assert.rejects(run(day('2026-12-06')),e=>e.code==='FORUM_NOT_AVAILABLE');
+  through=null;await assert.rejects(run(monthly),e=>e.code==='FORUM_NOT_AVAILABLE');
 });
