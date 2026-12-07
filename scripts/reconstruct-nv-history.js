@@ -1,10 +1,9 @@
 // Read-only NV history reconstruction. No database writes, no customer data in logs.
-// Run with Azure CLI authenticated for Blob read: node scripts/reconstruct-nv-history.js FROM TO
+// Run inside the existing SALES loader environment: node scripts/reconstruct-nv-history.js FROM TO
 // Dates refer to the source filename, NOT the historical ingestion time.
 // Each source is a full snapshot; absence is not a cancellation.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
@@ -126,16 +125,10 @@ let stage='initialization',activeDate=null;
 async function main(){
   const [from,to,output]=process.argv.slice(2);
   const expected=days(from,to);
-  const { BlobServiceClient }=await import('@azure/storage-blob');
+  const { createContainer }=await import('../src/loaders/sales/source-io.js');
   const { parseSheet }=await import('../src/loaders/sales/xlsx.js');
-  // Azure CLI OIDC session; token never printed or stored in an artifact.
-  const credential={async getToken(){
-    const value=JSON.parse(execFileSync('az',['account','get-access-token','--resource','https://storage.azure.com/','-o','json'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
-    const expires=Number(value.expires_on)*1000||Date.parse(value.expiresOn);
-    if(!value.accessToken||!Number.isFinite(expires))throw Error('Azure storage token unavailable');
-    return {token:value.accessToken,expiresOnTimestamp:expires};
-  }};
-  const container=new BlobServiceClient('https://cidefprodstorage.blob.core.windows.net',credential).getContainerClient('cidef');
+  // Reuse the existing loader's secret-backed storage connection inside Azure.
+  const container=createContainer();
   const candidates=new Map();
   stage='list_blobs';
   for await(const blob of container.listBlobsFlat({prefix:PREFIX})){
