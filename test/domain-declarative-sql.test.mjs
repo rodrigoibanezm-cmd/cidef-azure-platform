@@ -274,7 +274,7 @@ test('FORUM daily availability rejects future and distinguishes loaded zero, cur
   const full=source('lib/data-floor/forum/observations.js');
   const helper=full.slice(full.indexOf('async function forumAvailability('),full.indexOf('export async function resolveForumObservation('));
   const event=full.slice(full.indexOf('function eventBounds('),full.indexOf('// Reuse the exact dimensional event rules'));
-  const validDate=v=>typeof v==='string'&&/^\\d{4}-\\d{2}-\\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  const validDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
   const bounds=p=>({from:p+'-01',to:new Date(Date.UTC(+p.slice(0,4),+p.slice(5),0)).toISOString().slice(0,10)});
   const check=new Function('validDate','bounds','iso','evidenceRequestError',event+helper+'\nreturn forumAvailability;')(validDate,bounds,v=>v,evidenceRequestError);
   let through='2026-12-06';const now=new Date('2026-12-07T13:00:00Z');
