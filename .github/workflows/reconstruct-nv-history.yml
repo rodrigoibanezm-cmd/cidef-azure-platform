@@ -5,19 +5,22 @@ on:
       from:
         description: First source date (YYYY-MM-DD)
         required: true
-        default: '2026-06-01'
+        default: '2026-08-13'
         type: string
       to:
         description: Last source date (YYYY-MM-DD)
         required: true
-        default: '2026-11-30'
+        default: '2026-12-07'
         type: string
 permissions:
   contents: read
   id-token: write
+concurrency:
+  group: cidef-sales-loader-manual
+  cancel-in-progress: false
 jobs:
   reconstruct:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: Production
     timeout-minutes: 45
     steps:
@@ -25,8 +28,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install existing dependencies
-        run: npm install --ignore-scripts --no-package-lock
       - name: Validate reconstruction logic
         run: node scripts/reconstruct-nv-history.js --self-test
       - name: Authenticate to Azure
@@ -35,8 +36,57 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Reconstruct historical observations without persistence
+      - name: Build one-off image using existing SALES Dockerfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          az acr login --name cidefprodacr
+          IMAGE="cidefprodacr.azurecr.io/cidef-data-loader:nv-history-${GITHUB_SHA::12}"
+          { cat Dockerfile.sales-refresh; printf '\nCOPY scripts/reconstruct-nv-history.js ./scripts/\n'; } | docker build -f - -t "$IMAGE" .
+          docker run --rm "$IMAGE" node scripts/reconstruct-nv-history.js --self-test
+          docker push "$IMAGE"
+          echo "NV_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+      - name: Start existing job with read-only per-execution override
         env:
           FROM_DATE: ${{ inputs.from }}
           TO_DATE: ${{ inputs.to }}
-        run: node scripts/reconstruct-nv-history.js "$FROM_DATE" "$TO_DATE"
+          SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/nv-job.json" "$RUNNER_TEMP/nv-override.json"' EXIT
+          RESOURCE="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/rg-cidef-prod/providers/Microsoft.App/jobs/cidef-data-loader-job"
+          API="2024-03-01"
+          az rest --method get --url "https://management.azure.com${RESOURCE}?api-version=$API" > "$RUNNER_TEMP/nv-job.json"
+          python3 - <<'PY'
+          import copy, datetime, json, os
+          start,end=[datetime.date.fromisoformat(os.environ[k]) for k in ('FROM_DATE','TO_DATE')]
+          assert 0 <= (end-start).days < 366
+          tmp=os.environ['RUNNER_TEMP']
+          job=json.load(open(tmp+'/nv-job.json'))
+          assert job['properties']['configuration']['triggerType']=='Manual'
+          template=job['properties']['template']
+          assert len(template['containers'])==1
+          assert not template.get('initContainers'), 'Unexpected init containers; stop rather than run other loaders'
+          container=copy.deepcopy(template['containers'][0])
+          assert any(e['name']=='AZURE_STORAGE_CONNECTION_STRING' for e in container.get('env',[]))
+          container['image']=os.environ['NV_IMAGE']
+          container['command']=['node']
+          container['args']=['scripts/reconstruct-nv-history.js',start.isoformat(),end.isoformat()]
+          container['env']=[e for e in container.get('env',[]) if e['name']!='CIDEF_ADMIN_EXECUTION_ID']
+          json.dump({'containers':[container]},open(tmp+'/nv-override.json','w'))
+          PY
+          EXECUTION=$(az rest --method post --url "https://management.azure.com${RESOURCE}/start?api-version=$API" --headers 'Content-Type=application/json' --body @"$RUNNER_TEMP/nv-override.json" --query name -o tsv)
+          test -n "$EXECUTION"
+          echo "Azure execution: $EXECUTION"
+          for i in $(seq 1 120); do
+            STATUS=$(az rest --method get --url "https://management.azure.com${RESOURCE}/executions/$EXECUTION?api-version=$API" --query properties.status -o tsv)
+            case "$STATUS" in
+              Succeeded) echo "Read-only reconstruction succeeded"; exit 0 ;;
+              Failed|Stopped|Canceled|Cancelled|Degraded) echo "Azure execution ended: $STATUS"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "Azure execution not terminal; inspect execution in Azure: $EXECUTION"
+          exit 1
