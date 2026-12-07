@@ -86,7 +86,7 @@ test('INVENTORY declarative observation counts distinct current VIN and refuses 
 
 test('SALES bounded date ranges route directly to the existing certifier',async()=>{
   const fn=adapter('lib/data-floor/salesCertifier.js','resolveSalesObservation',{
-    DATA_SOURCE:'SALES',observeSalesEvidence:async v=>v,evidenceRequestError
+    DATA_SOURCE:'SALES',observeSalesEvidence:async v=>v,evidenceRequestError,salesAvailability:async()=>null
   });
   const filters={commercial_universe:'OWN_STORES',date_from:'2026-11-30',date_to:'2026-11-30'};
   const request={measure:'VIN_SALES',filters};
@@ -209,7 +209,7 @@ test('direct SALES observations avoid auxiliary fingerprints; legacy route retai
 
 test('SALES explicit cumulative without cutoff selects the existing certified cumulative producer',async()=>{
   const fn=adapter('lib/data-floor/salesCertifier.js','resolveSalesObservation',{
-    DATA_SOURCE:'SALES',observeSalesEvidence:async v=>v,evidenceRequestError
+    DATA_SOURCE:'SALES',observeSalesEvidence:async v=>v,evidenceRequestError,salesAvailability:async()=>null
   });
   const request={measure:'VIN_SALES',time:{period:'2026-12'},filters:{store_id:8}};
   assert.deepEqual(await fn(request,'run','CUMULATIVE_PERIOD_OBSERVATION'),{
@@ -243,4 +243,29 @@ test('SELL_OUT coverage counts unresolved dealer or brand once across observatio
   }
   snapshot=snapshot.slice(-1);
   assert.equal((await resolveSelloutObservation(request)).coverage.unresolved_n,0);
+});
+
+test('SALES availability uses full load N-1 rather than transaction dates',async()=>{
+  const full=source('lib/data-floor/salesCertifier.js');
+  const snippet=full.slice(full.indexOf('async function salesAvailability('),full.indexOf('export async function resolveSalesObservation('));
+  const check=new Function('evidenceRequestError',snippet+'\nreturn salesAvailability;')(evidenceRequestError);
+  const now=new Date('2026-12-07T13:00:00Z');
+  let load='2026-12-07';
+  const query=async(sql,params)=>sql.includes('sucursales_master')?params[0].filter(id=>id==='8').map(id=>({id})):[{source_date:load}];
+  const month={measure:'VIN_SALES',time:{period:'2026-12'},filters:{store_id:8}};
+  const available=await check(month,query,now);
+  assert.equal(available.status,'AVAILABLE');
+  assert.equal(available.observed_through,'2026-12-06');
+  assert.equal(available.period_complete,false);
+  const daily=date=>({measure:'VIN_SALES',filters:{date_from:date,date_to:date}});
+  assert.equal((await check(daily('2026-12-06'),query,now)).status,'AVAILABLE');
+  await assert.rejects(check(daily('2026-12-07'),query,now),e=>e.code==='SALES_NOT_AVAILABLE');
+  await assert.rejects(check({...month,time:{period:'2027-01'}},query,now),e=>e.code==='SALES_NOT_AVAILABLE');
+  await assert.rejects(check({...month,filters:{store_id:999999}},query,now),e=>e.code==='SALES_INVALID_SCOPE');
+  load='2026-12-05';
+  assert.equal((await check(month,query,now)).status,'STALE');
+  assert.equal((await check(month,query,now)).observed_through,'2026-12-04');
+  await assert.rejects(check(daily('2026-12-06'),query,now),e=>e.code==='SALES_NOT_AVAILABLE');
+  load=null;
+  await assert.rejects(check(month,query,now),e=>e.code==='SALES_NOT_AVAILABLE');
 });
