@@ -176,7 +176,14 @@ async function main(){
       }
       previousDate=date;
     }
-    if(stream){stream.end();await finished(stream);}
+    if(stream){
+      const completion={event:'RECONSTRUCTION_COMPLETE',format_version:1,from,to,
+        source_days:candidates.size,source_files:[...candidates.values()].reduce((n,keys)=>n+keys.length,0),
+        missing_source_days:missing,distinct_nv:previous.size,change_events:events,
+        unresolved_nv_rows:unresolved,identity_conflict_observations:conflicts,
+        temporal_semantics:'SOURCE_FILENAME_DATE_NOT_VERIFIED_AVAILABLE_AT'};
+      stream.end(JSON.stringify(completion)+'\n');await finished(stream);
+    }
     // Public Actions logs: coverage only; never output customer, NV, VIN or receipt data.
     console.log(JSON.stringify({status:'RECONSTRUCTED_RESEARCH_ONLY',from,to,expected_days:expected.length,
       source_files:[...candidates.values()].reduce((n,keys)=>n+keys.length,0),source_days:candidates.size,first_source:[...candidates.keys()].sort()[0],last_source:previousDate,
