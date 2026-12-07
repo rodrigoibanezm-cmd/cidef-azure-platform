@@ -1,0 +1,42 @@
+name: Reconstruct NV history (read-only)
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: First source date (YYYY-MM-DD)
+        required: true
+        default: '2026-06-01'
+        type: string
+      to:
+        description: Last source date (YYYY-MM-DD)
+        required: true
+        default: '2026-11-30'
+        type: string
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  reconstruct:
+    runs-on: ubuntu-latest
+    environment: Production
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install existing dependencies
+        run: npm ci --ignore-scripts
+      - name: Validate reconstruction logic
+        run: node scripts/reconstruct-nv-history.js --self-test
+      - name: Authenticate to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Reconstruct historical observations without persistence
+        env:
+          FROM_DATE: ${{ inputs.from }}
+          TO_DATE: ${{ inputs.to }}
+        run: node scripts/reconstruct-nv-history.js "$FROM_DATE" "$TO_DATE"
