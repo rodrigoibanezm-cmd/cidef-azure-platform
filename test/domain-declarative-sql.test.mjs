@@ -217,3 +217,30 @@ test('SALES explicit cumulative without cutoff selects the existing certified cu
   await assert.rejects(fn({...request,group_by:['STORE']},'run','CUMULATIVE_PERIOD_OBSERVATION'),
     error=>error.details?.next_action==='CORRECT_REQUEST');
 });
+
+test('SELL_OUT coverage counts unresolved dealer or brand once across observation and inspection',async()=>{
+  const full=source('lib/data-floor/selloutCertifier.js');
+  const code=full.slice(full.indexOf('const VERSION')).replace(/export /g,'');
+  let snapshot=[
+    {dealer_group_id:'0',dealer_name:'No resuelto',brand:'FOTON',vin_count:'2'},
+    {dealer_group_id:0,dealer_name:'No resuelto',brand:'DONGFENG',vin_count:3},
+    {dealer_group_id:'1',dealer_name:'Dealer',brand:'UNRESOLVED',vin_count:4},
+    {dealer_group_id:'0',dealer_name:'No resuelto',brand:'UNRESOLVED',vin_count:1},
+    {dealer_group_id:'1',dealer_name:'Dealer',brand:'FOTON',vin_count:20},
+  ];
+  const query=async(sql)=>sql.includes('count(*)::int')?[{n:5}]:snapshot;
+  const createHash=()=>({update(){return this;},digest(){return '123456789abcdef01234567890';}});
+  const {inspectSellout,resolveSelloutObservation}=new Function('azureQuery','createHash',code+'\nreturn {inspectSellout,resolveSelloutObservation};')(query,createHash);
+  const request={measure:'VIN_SELL_OUT',time:{period:'2026-11'}};
+  const inspect=await inspectSellout({filters:{period:'2026-11'}});
+  assert.equal(inspect.quality.coverage.unresolved_vins,10);
+  for(const group_by of [[],['DEALER_GROUP'],['BRAND'],['DEALER_BRAND']]){
+    const result=await resolveSelloutObservation({...request,group_by});
+    assert.equal(result.coverage.unresolved_n,10);
+    assert.equal(result.coverage.filtered_n,30);
+    assert.equal(result.payload.members?.reduce((n,r)=>n+r.value,0)??result.payload.value,30);
+    assert.equal(result.status,'CERTIFIED');
+  }
+  snapshot=snapshot.slice(-1);
+  assert.equal((await resolveSelloutObservation(request)).coverage.unresolved_n,0);
+});
