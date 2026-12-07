@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install existing dependencies
-        run: npm ci --ignore-scripts
+        run: npm install --ignore-scripts --no-package-lock
       - name: Validate reconstruction logic
         run: node scripts/reconstruct-nv-history.js --self-test
       - name: Authenticate to Azure
