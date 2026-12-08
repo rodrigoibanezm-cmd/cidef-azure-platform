@@ -1,5 +1,6 @@
 // Experimental SALES candidate reader. P1 remains the recognition authority.
 import { queryDb } from '../lib/neon.js';
+import { commercialDateAdjustments } from '../lib/ventas/commercialDateAdjustments.js';
 import { FILTERS } from '../lib/data-floor/sales/contract.js';
 
 // SQL candidate selection must be a necessary-condition superset of P1 recognition.
@@ -49,11 +50,12 @@ export function buildSalesCandidateVinSql(plan){
   const category=universe==='COMPANY'?null:universe==='DEALERS'?'Concesionaria':'Cliente General';
   // All intersecting months are a conservative superset of the exact dates.
   const patterns=checked.months.map(({year,month})=>monthCandidateDatePattern(year,month));
-  const params=[category,patterns];
+  const extraVins=[...new Set(commercialDateAdjustments.filter(e=>e.to>=checked.filters.date_from&&e.to<=checked.filters.date_to).map(e=>e.vin))];
+  const params=extraVins.length?[category,patterns,extraVins]:[category,patterns];
   const sql="SELECT DISTINCT btrim(v.nro_vin_chasis) AS vin FROM ventas_raw v "+
     "WHERE ($1::text IS NULL OR btrim(v.categoria_cliente) = $1) "+
     "AND nullif(btrim(v.nro_vin_chasis),'') IS NOT NULL "+
-    "AND btrim(v.fecha_factura) ~ ANY($2::text[])";
+    (extraVins.length ? "AND (btrim(v.fecha_factura) ~ ANY($2::text[]) OR upper(btrim(v.nro_vin_chasis)) = ANY($3::text[]))" : "AND btrim(v.fecha_factura) ~ ANY($2::text[])");
   return {sql,params};
 }
 
