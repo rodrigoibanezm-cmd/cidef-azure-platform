@@ -3,6 +3,10 @@ on:
   push:
     paths:
       - 'scripts/refresh-sales-derived-azure.js'
+      - 'scripts/publish-salesforce-snapshot.js'
+      - 'motor-test-azure/salesforce-snapshot.js'
+      - 'motor-test-azure/salesforce-snapshot.test.js'
+      - 'test/salesforce-snapshot-push.test.js'
       - 'Dockerfile.sales-refresh'
       - 'src/loaders/sales/refresh.js'
       - 'src/loaders/sales/source-io.js'
@@ -55,6 +59,8 @@ jobs:
         env:
           PG_TEST_DATABASE_URL: postgresql://fixture:fixture@localhost:5432/fixture
         run: node --test test/sales-derived-orchestration.test.js test/sales-source-refresh.test.js test/sales-incremental-postgres.test.js
+      - name: Publicador Salesforce aislado
+        run: node --test test/salesforce-snapshot-push.test.js motor-test-azure/salesforce-snapshot.test.js
       - name: Reconciliación RVM en PostgreSQL aislado
         env:
           PG_TEST_DATABASE_URL: postgresql://fixture:fixture@localhost:5432/fixture

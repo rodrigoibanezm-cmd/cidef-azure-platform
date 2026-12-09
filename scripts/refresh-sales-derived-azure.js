@@ -9,6 +9,7 @@ import { refreshDealerSellout } from '../lib/data-floor/refreshDealerSellout.js'
 import { validDate } from '../src/loaders/sales/source-io.js';
 import { syncVehiculosFromRvm } from '../src/loaders/sales/sync-vehiculos-rvm.js';
 import { publishCurrentDealerSellin, RAW_STATE_SIGNATURE_SQL } from '../src/loaders/sales/refresh.js';
+import { prepareSalesforceSnapshot, pushSalesforceSnapshot } from './publish-salesforce-snapshot.js';
 import { engineSignature } from '../lib/forum-snapshot/incremental.js';
 
 const LOCK = 'cidef_ventas_raw_neon_azure_sync';
@@ -245,9 +246,17 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
       await engineSignature()).digest('hex');
     await runStage(client, cutoff, 'forum_ventas_snapshot_v01', forumSignature,
       () => publishForumSnapshot());
+    // Separate retryable delivery stage: P1 publication is already committed.
+    const salesforceEnabled = process.env.SALESFORCE_SNAPSHOT_PUSH_ENABLED === 'true';
+    if (salesforceEnabled) {
+      const prepared = await prepareSalesforceSnapshot(client, month);
+      await runStage(client, cutoff, 'salesforce_sales_snapshot', prepared.signature,
+        () => pushSalesforceSnapshot(prepared.records));
+    }
     return { status: 'COMPLETED', source_dates: ordered, current_state_date: cutoff,
       stages: ['vehiculos_raw_rvm_sync','vehiculo_canonico','dealer_monthly_sellout_snapshots',
-        'dealer_monthly_model_sellin_snapshots','forum_ventas_snapshot_v01'] };
+        'dealer_monthly_model_sellin_snapshots','forum_ventas_snapshot_v01',
+        ...(salesforceEnabled ? ['salesforce_sales_snapshot'] : [])] };
   } finally {
     try { if (locked) await sql(client, 'SELECT pg_advisory_unlock(hashtext($1))', [LOCK]); }
     finally { client.release(); }
