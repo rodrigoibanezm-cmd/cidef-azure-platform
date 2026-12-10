@@ -15,10 +15,11 @@ const validMonth = x => /^\d{4}-(0[1-9]|1[0-2])$/.test(x);
 
 test('SELL_OUT routes declarative filter and rejects unknown group',async()=>{
   const fn=adapter('lib/data-floor/selloutCertifier.js','resolveSelloutObservation',{
-    isoMonth:validMonth,FILTERS:['period','brand','dealer_group_id'],observeSellout:async v=>v
+    isoMonth:validMonth,FILTERS:['period','brand','dealer_group_id','model_id','version_id','family'],DIMENSIONS:['DEALER_GROUP','BRAND','DEALER_BRAND','MODEL','VERSION','DEALER_MODEL','DEALER_VERSION','FAMILY','DEALER_FAMILY'],observeSellout:async v=>v
   });
   assert.deepEqual(await fn({measure:'VIN_SELL_OUT',time:{period:'2026-08'},filters:{brand:'FOTON'},group_by:['DEALER_GROUP']}),
     {measure:'VIN_SELL_OUT',period:'2026-08',filters:{brand:'FOTON'},dimension:'DEALER_GROUP',evidence_shape:'DIMENSIONAL_QUANTITATIVE_DATASET'});
+  assert.deepEqual(await fn({measure:'VIN_SELL_OUT',time:{period:'2026-08'},filters:{version_id:2},group_by:['DEALER_VERSION']}),{measure:'VIN_SELL_OUT',period:'2026-08',filters:{version_id:2},dimension:'DEALER_VERSION',evidence_shape:'DIMENSIONAL_QUANTITATIVE_DATASET'});
   await assert.rejects(fn({measure:'VIN_SELL_OUT',time:{period:'2026-08'},group_by:['WRONG']}),/UNSUPPORTED_SELL_OUT_DECLARATIVE_GROUP_BY/);
 });
 test('TARGETS routes store-specific reference and rejects invalid month',async()=>{
@@ -74,8 +75,10 @@ test('INVENTORY declarative observation counts distinct current VIN and refuses 
     field:(row,key)=>row[key],
     quality:base=>({source_n:base.length}),
     createHash:()=>({update(){return this;},digest(){return '123456789abcdef01234567890';}}),
-    CERTIFIER_VERSION:'0.2',DATA_SOURCE:'INVENTORY'
+    CERTIFIER_VERSION:'0.2',DATA_SOURCE:'INVENTORY',DEALER_MEASURE:'VIN_DEALER_STOCK',dealerStockObservation:async request=>request
   });
+  const dealerRequest={measure:'VIN_DEALER_STOCK',time:{cutoff:'2026-12-10'},group_by:['dealer_group_id']};
+  assert.deepEqual(await fn(dealerRequest),dealerRequest);
   const out=await fn({measure:'VIN_STOCK',filters:{brand:'FOTON'}});
   assert.equal(out.payload.value,2);
   assert.equal(out.coverage.source_n,100);
@@ -105,7 +108,7 @@ test('SALES bounded date ranges route directly to the existing certifier',async(
 
 test('SELL_OUT accepts period filter and rejects conflicting period',async()=>{
   const fn=adapter('lib/data-floor/selloutCertifier.js','resolveSelloutObservation',{
-    isoMonth:validMonth,FILTERS:['period','brand','dealer_group_id'],observeSellout:async v=>v});
+    isoMonth:validMonth,FILTERS:['period','brand','dealer_group_id','model_id','version_id','family'],DIMENSIONS:['DEALER_GROUP','BRAND','DEALER_BRAND','MODEL','VERSION','DEALER_MODEL','DEALER_VERSION','FAMILY','DEALER_FAMILY'],observeSellout:async v=>v});
   const filters={period:'2026-08',brand:'FOTON'};
   assert.deepEqual(await fn({measure:'VIN_SELL_OUT',filters}),{measure:'VIN_SELL_OUT',period:'2026-08',filters});
   await assert.rejects(fn({measure:'VIN_SELL_OUT',filters,time:{period:'2026-09'}}),/SELL_OUT_PERIOD_CONFLICT/);
