@@ -67,7 +67,7 @@ async function rvmWeek(period,cutoff){
     throw fail('GLOBAL_RVM_PARITY');
   // A missing preliminary snapshot or no observed registrations cannot be shown as zero.
   const covered=members.length>0&&
-    (evidence.universe?.data_status!=='PRELIMINARY'||evidence.universe.snapshot_date>=start);
+    (evidence.universe?.data_status!=='PRELIMINARY'||evidence.universe.snapshot_date>=end);
   return {status:covered?'CERTIFIED':'UNAVAILABLE',from:start,to:end,
     source_status:evidence.universe?.data_status,snapshot_date:evidence.universe?.snapshot_date,
     evidence:evidence.evidence_id,total:covered?evidence.payload.total:null,
