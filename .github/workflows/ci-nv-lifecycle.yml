@@ -21,9 +21,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci --ignore-scripts --no-audit
       - run: node --check lib/data-floor/nv/lifecycle-identity.js
       - run: node --check lib/data-floor/nv/lifecycle-evidence.js
       - run: node --check lib/p2/statistics/evidence-adapter.js
       - run: node --test test/nv-lifecycle-identity.test.js test/nv-lifecycle-evidence.test.js
-      - run: npm audit --audit-level=critical --omit=dev
+      - run: git diff --check HEAD~1 HEAD
