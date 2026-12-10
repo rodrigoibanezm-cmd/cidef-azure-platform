@@ -8,7 +8,9 @@ import { replaceSnapshot } from '../lib/forum-snapshot/publication.js';
 import { captureDependencies } from '../lib/forum-snapshot/dependencies.js';
 import { generateBundles } from '../lib/forum-snapshot/generate.js';
 import { assertSnapshotParity, digest, engineSignature, indexCache, inspectPlan } from '../lib/forum-snapshot/incremental.js';
-import { closeAzurePool } from '../lib/azure-postgres.js';
+import { closeAzurePool, withP1SqlLimit } from '../lib/azure-postgres.js';
+import { observeForumEvidence } from '../lib/data-floor/forum/observations.js';
+import { journalP3Tool } from '../lib/p3/executionJournal.js';
 
 const flags=new Set(process.argv.slice(2));
 if([...flags].some(x=>!['--validate','--publish','--publish-sales','--compare','--full'].includes(x))||['--validate','--publish','--publish-sales','--compare'].filter(x=>flags.has(x)).length>1)throw new Error('USE_VALIDATE_COMPARE_OR_PUBLISH_OPTIONALLY_FULL');
@@ -127,6 +129,38 @@ try{
           evidence:observed,source_signature:signature,run_id}});
     }
   }
+  // Independent daily P1 evidence, in the same atomic generation as BUNDLE.
+  const dailyRows=[];
+  if(sourceCutoffs.forum>=year+'-01-01'){
+    const filters={network:'OWN_STORES'};
+    const coverage=await callCertified('data_observe',{run_id,source:'FORUM',measure:'QUOTATIONS',
+      period_from:year+'-01',period_to:sourceCutoffs.forum.slice(0,7),filters});
+    const through=[sourceCutoffs.forum,coverage.availability?.available_through??''].sort()[0];
+    if(coverage.authority!=='P1_CERTIFIED'||coverage.status!=='COMPLETE'||
+       !coverage.coverage?.complete||through<year+'-01-01')throw Error('QUOTATIONS_DAILY_COVERAGE_INVALID');
+    const input={measure:'QUOTATIONS',evidence_shape:'DAILY_OBSERVATION_SERIES',date_from:year+'-01-01',date_to:through,filters};
+    const startedDaily=Date.now();
+    const evidence=await withP1SqlLimit(()=>observeForumEvidence(input),{sql_wait_ms:0});
+    await journalP3Tool({run_id,floor:'P1',tool_name:'data_observe',input:{run_id,source:'FORUM',...input},output:evidence,duration_ms:Date.now()-startedDaily});
+    const observations=evidence.payload?.observations;
+    const days=Math.round((Date.parse(through)-Date.parse(input.date_from))/86400000)+1;
+    if(evidence.authority!=='P1_CERTIFIED'||evidence.status!=='COMPLETE'||evidence.source!=='FORUM'||
+       evidence.measure?.id!=='QUOTATIONS'||evidence.universe?.network!=='OWN_STORES'||!evidence.coverage?.complete||
+       evidence.temporal?.date_from!==input.date_from||evidence.temporal?.date_to!==through||
+       !Array.isArray(observations)||observations.length!==days||
+       observations.some((x,i)=>x.date!==new Date(Date.parse(input.date_from)+i*86400000).toISOString().slice(0,10)||!Number.isSafeInteger(x.value)||x.value<0))
+      throw Error('QUOTATIONS_DAILY_EVIDENCE_INVALID');
+    for(const row of result.rows.filter(r=>r.network==='OWN_STORES'&&r.dimension==='BUNDLE'&&r.forum_cutoff<=through)){
+      const monthly=row.payload.forum_p1?.QUOTATIONS;
+      if(!monthly)continue;
+      const total=observations.filter(x=>x.date.startsWith(row.period+'-')&&x.date<=row.forum_cutoff).reduce((n,x)=>n+x.value,0);
+      if(total!==monthly.value)throw Error('QUOTATIONS_DAILY_MONTH_PARITY_FAILED: '+row.period);
+    }
+    dailyRows.push({period:year+'-01',network:'OWN_STORES',dimension:'QUOTATIONS_DAILY',
+      sales_cutoff:sourceCutoffs.sales,forum_cutoff:through,
+      payload:{contract:CONTRACT,source:'FORUM',measure:'QUOTATIONS',evidence,coverage_evidence_id:coverage.evidence_id,run_id}});
+    console.log(JSON.stringify({event:'QUOTATIONS_DAILY_RECONCILED',days,through,evidence_id:evidence.evidence_id}));
+  }
   const final=await captureDependencies(client,{year,cutoffs:await cutoffs(),engine});
   if(final.guard!==context.guard)throw new Error('SOURCE_CHANGED_DURING_GENERATION');
   if(JSON.stringify(await selloutPeriods())!==JSON.stringify(availableSellout))
@@ -150,7 +184,7 @@ try{
       payload:{status:'READY',source_signature:context.guard,run_id,contract:CONTRACT,validation:result.validation,metrics,dependency_ms}};
     // All rows retain one publication generation for the existing history reader.
     // Unaffected payloads and original P3 provenance are preserved byte-for-byte.
-    await replaceSnapshot(client,[...result.rows,...selloutRows,ready],run_id);
+    await replaceSnapshot(client,[...result.rows,...selloutRows,...dailyRows,ready],run_id);
     console.log(JSON.stringify({event:'SNAPSHOT_PUBLISHED',run_id,rows:result.rows.length,metrics,dependency_ms,total_ms:Date.now()-started}));
   }else if(await snapshotHash()!==initialHash)throw new Error('READ_ONLY_SNAPSHOT_CHANGED');
   if(process.env.GITHUB_STEP_SUMMARY)await appendFile(process.env.GITHUB_STEP_SUMMARY,`\n## Forum snapshot ${compare?'parity comparison':publish?'publication':'validation'}\n\nDependency capture: ${dependency_ms} ms. Published: ${publish}.\n\n| Mode | Generation ms | MCP calls | Attempts | Rebuilt | Reused |\n|---|---:|---:|---:|---:|---:|\n${metrics.map(m=>`| ${m.label} | ${m.duration_ms} | ${m.mcp_calls} | ${m.transport_attempts} | ${m.rebuilt} | ${m.reused} |`).join('\n')}\n`);
