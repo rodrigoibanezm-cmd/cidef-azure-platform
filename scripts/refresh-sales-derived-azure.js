@@ -243,7 +243,7 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
     await runStage(client, cutoff, 'dealer_monthly_sellout_snapshots', selloutSignature,
       () => refreshDealerSellout((text, values) => sql(client, text, values)));
     const inventorySignature = createHash('sha256')
-      .update(await fingerprint(client, ['vehiculo_canonico','versiones_master_v01','modelos_master_v01','marcas_master_v01']))
+      .update(await fingerprint(client, ['vehiculo_canonico','versiones_master_v01','modelos_master_v01','marcas_master_v01','producto_aliases_v01']))
       .update(readFileSync(new URL('../lib/data-floor/inventoryCertifier.js', import.meta.url))).digest('hex');
     await runStage(client, cutoff, 'dealer_inventory_daily_snapshots', inventorySignature,
       () => publishDealerInventorySnapshot(cutoff, (text, values) => sql(client, text, values)));
