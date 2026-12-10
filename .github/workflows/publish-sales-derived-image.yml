@@ -1,6 +1,10 @@
 name: Preparar imagen SALES derivadas
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-sales-derived-image.yml'
 permissions:
   contents: read
   id-token: write
