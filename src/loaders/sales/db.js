@@ -105,40 +105,7 @@ export async function commitTableSnapshot(snapshot) {
     // Replace the covered creation interval; retain only invoiced historical NV
     // groups outside that interval, never resurrect missing open notes.
     const table = 'public.notas_venta_raw', st = quoteIdent(snapshot.staging);
-    const day = c => `CASE WHEN btrim(${c}) ~ '^[0-9]+([.][0-9]+)?
-    await queryDb(`DELETE FROM public.${quoteIdent(snapshot.tableName)}`);
-    await queryDb(`INSERT INTO public.${quoteIdent(snapshot.tableName)} (${names.map(quoteIdent).join(',')})
-      SELECT ${names.map(n => `${quoteIdent(n)}::${types.get(n)}`).join(',')} FROM ${quoteIdent(snapshot.staging)}`);
-  }
-  await queryDb(`DROP TABLE ${quoteIdent(snapshot.staging)}`);
-}
-
-export async function abortTableSnapshot() {
-  // The daily transaction owns staging lifecycle. Its rollback removes staging too.
-}
-
-export async function replaceTableSnapshot(tableName, names, rows) {
-  if (!rows.length) throw new Error('Empty SALES snapshot blocked: ' + tableName);
-  const snapshot = await beginTableSnapshot(tableName, names);
-  const result = await appendTableRows(snapshot, rows);
-  await commitTableSnapshot(snapshot);
-  return result;
-}
-
-export async function appendTableData(tableName, names, rows) {
-  if (tableName !== 'notas_credito_raw') throw new Error('Only credit notes permit historical append');
-  const target = await columns(tableName);
-  const types = new Map(target.map(c => [c.name, c.type]));
-  if (!target.length || names.some(n => !types.has(n))) throw new Error('Credit-note RAW schema mismatch');
-  const batchSize = Math.max(1, Math.min(500, Math.floor(8000 / names.length)));
-  for (let offset = 0; offset < rows.length; offset += batchSize) {
-    const batch = rows.slice(offset, offset + batchSize);
-    const tuples = batch.map((row, i) => '(' + row.map((_, j) => '$' + (i * names.length + j + 1) + '::' + types.get(names[j])).join(',') + ')');
-    await queryDb(`INSERT INTO public.${quoteIdent(tableName)} (${names.map(quoteIdent).join(',')}) VALUES ${tuples.join(',')}`, batch.flat());
-  }
-  return { rowsLoaded: rows.length, batchSize };
-}
- THEN floor(btrim(${c})::numeric) END`;
+    const day = c => `CASE WHEN btrim(${c}) ~ '^[0-9]+([.][0-9]+)?$' THEN floor(btrim(${c})::numeric) END`;
     const [range] = await queryDb(`SELECT min(${day('fecha_creacion_nv')}) AS first_day,
       count(*) FILTER (WHERE ${day('fecha_creacion_nv')} IS NULL OR nullif(btrim(nota_de_venta),'') IS NULL) AS invalid
       FROM ${st}`);
