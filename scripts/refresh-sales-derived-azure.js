@@ -10,6 +10,8 @@ import { validDate } from '../src/loaders/sales/source-io.js';
 import { syncVehiculosFromRvm } from '../src/loaders/sales/sync-vehiculos-rvm.js';
 import { publishCurrentDealerSellin, RAW_STATE_SIGNATURE_SQL } from '../src/loaders/sales/refresh.js';
 import { prepareSalesforceSnapshot, pushSalesforceSnapshot } from './publish-salesforce-snapshot.js';
+import { prepareCommercialSnapshots } from './prepare-salesforce-commercial.js';
+import { pushCommercialSnapshots } from './publish-salesforce-commercial.js';
 import { engineSignature } from '../lib/forum-snapshot/incremental.js';
 
 const LOCK = 'cidef_ventas_raw_neon_azure_sync';
@@ -252,11 +254,16 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
       const prepared = await prepareSalesforceSnapshot(client, month);
       await runStage(client, cutoff, 'salesforce_sales_snapshot', prepared.signature,
         () => pushSalesforceSnapshot(prepared.records));
+      // New domain-neutral aggregate follows the existing, already-certified delivery.
+      // Failure preserves the committed SALES/FORUM snapshots for independent retry.
+      const global = await prepareCommercialSnapshots(client, month);
+      await runStage(client, cutoff, 'salesforce_commercial_aggregate', global.signature,
+        () => pushCommercialSnapshots(global.records));
     }
     return { status: 'COMPLETED', source_dates: ordered, current_state_date: cutoff,
       stages: ['vehiculos_raw_rvm_sync','vehiculo_canonico','dealer_monthly_sellout_snapshots',
         'dealer_monthly_model_sellin_snapshots','forum_ventas_snapshot_v01',
-        ...(salesforceEnabled ? ['salesforce_sales_snapshot'] : [])] };
+        ...(salesforceEnabled ? ['salesforce_sales_snapshot','salesforce_commercial_aggregate'] : [])] };
   } finally {
     try { if (locked) await sql(client, 'SELECT pg_advisory_unlock(hashtext($1))', [LOCK]); }
     finally { client.release(); }
