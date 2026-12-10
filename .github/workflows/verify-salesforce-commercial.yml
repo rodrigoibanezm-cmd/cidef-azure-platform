@@ -23,6 +23,6 @@ jobs:
         with:
           node-version: '22'
       - name: Install locked dependencies
-        run: npm ci --ignore-scripts
+        run: npm install --ignore-scripts
       - name: Verify P1 aggregate parity and Salesforce delivery
         run: node --test test/salesforce-commercial.test.js
