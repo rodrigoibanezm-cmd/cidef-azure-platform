@@ -67,3 +67,18 @@ test('cross-row operation/VIN combination never converts',async()=>{
  loadSales:async()=>factSet,journal:async()=>{}});
  assert.equal(e.results[0].outcome,'AMBIGUOUS');
 });
+
+test('P2 Data adapter anonymizes notes and journals count only',async()=>{
+ const {prepareNvLifecycleForData,executeNvDataPreparation}=await import('../lib/p2/statistics/evidence-adapter.js');
+ let calls=[];
+ const prepared=await executeNvDataPreparation({run_id:'run',run_hash:hash,
+  feature_cutoff:date(1),outcome_cutoff:date(3)},{
+  loadHistory:async()=>history,loadSales:async()=>factSet,journal:async x=>{calls.push(x);}
+ });
+ assert.equal(calls.length,2);assert.deepEqual(calls.map(x=>x.floor),['P1','P2']);
+ assert.equal(prepared.rows[0].outcome,'ORIGINAL_INVOICED');
+ assert.equal(prepared.rows[0].observation,1);
+ assert.ok(!JSON.stringify(prepared).includes('N1'));
+ assert.ok(!JSON.stringify(calls).includes('N1'));
+ assert.throws(()=>prepareNvLifecycleForData({status:'RESEARCH_ONLY',evidence_contract:'wrong'}),/NV manifest/);
+});
