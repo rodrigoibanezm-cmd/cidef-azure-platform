@@ -24,7 +24,7 @@ function fixtureContainer({ missing, etag = '"v1"' } = {}) {
   } };
 }
 
-function fakeDatabase({ locked = true } = {}) {
+function fakeDatabase({ locked = true, selloutMismatches = 0 } = {}) {
   const calls = [], journal = new Map();
   let pending;
   const client = {
@@ -32,6 +32,7 @@ function fakeDatabase({ locked = true } = {}) {
     async query(sql, params = []) {
       calls.push([sql, params]);
       let rows = [];
+      if (sql.includes('AS mismatches') && sql.includes('dealer_monthly_product_sellout_snapshots')) rows = [{ mismatches: selloutMismatches }];
       if (sql.includes('pg_try_advisory_lock')) rows = [{ locked }];
       if (sql.startsWith('SELECT result')) {
         const result = journal.get(params[0] + ':' + params[1]);
@@ -354,4 +355,16 @@ test('intraday selects highest complete pair and loads only sales and notes',asy
  assert.deepEqual(events,[[date,1],[date,2]]);assert.equal(got[0].intraday_sequence,10);
  container.listBlobsFlat=async function*({prefix}){if(prefix.startsWith(prefixes[0]))yield {name:prefix+'1.xlsx'};};
  await assert.rejects(inspectIntraday(container,date),/No complete/);
+});
+
+
+test('sell-out product mismatch rolls back the day without publication', async () => {
+  const db = fakeDatabase({ selloutMismatches: 1 });
+  await assert.rejects(runSalesRefresh({ dates: ['2026-10-23'], pool: db.pool,
+    container: fixtureContainer(), loaders: fixtureLoaders([]),
+    refreshCanonical: async ({ dry_run }) => dry_run ? { before: { canonical_extra_before: 0 } } : { base: { rows_deleted: 0 } },
+  }), /SELL_OUT_PRODUCT_RECONCILIATION_FAILED/);
+  assert.equal(db.journal.size, 0);
+  assert.ok(db.calls.some(([sql]) => sql === 'ROLLBACK'));
+  assert.ok(!db.calls.some(([sql]) => sql === 'COMMIT'));
 });
