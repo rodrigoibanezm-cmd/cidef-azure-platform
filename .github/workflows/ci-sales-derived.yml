@@ -19,6 +19,9 @@ on:
       - 'src/loaders/sales/sync-vehiculos-rvm.js'
       - 'test/sales-derived-orchestration.test.js'
       - 'test/sales-incremental-postgres.test.js'
+      - 'test/sales-nv-history-postgres.test.js'
+      - 'src/loaders/sales/import-notas-venta.js'
+      - 'src/loaders/sales/db.js'
       - 'test/rvm-period-authority-postgres.test.js'
       - 'lib/rvm/sync-vehiculos-rvm.js'
       - '.github/workflows/ci-sales-derived.yml'
@@ -61,6 +64,15 @@ jobs:
         env:
           PG_TEST_DATABASE_URL: postgresql://fixture:fixture@localhost:5432/fixture
         run: node --test test/sales-derived-orchestration.test.js test/sales-source-refresh.test.js test/sales-incremental-postgres.test.js
+      - name: Recuperación NV en PostgreSQL aislado
+        env:
+          PG_TEST_DATABASE_URL: postgresql://fixture:fixture@localhost:5432/fixture
+        run: |
+          psql "$PG_TEST_DATABASE_URL" -c 'CREATE DATABASE nv_fixture'
+          export PG_TEST_DATABASE_URL="${PG_TEST_DATABASE_URL%/*}/nv_fixture"
+          node --check src/loaders/sales/import-notas-venta.js
+          node --check src/loaders/sales/db.js
+          node --test test/sales-nv-history-postgres.test.js
       - name: Contrato P1 inventario dealers
         run: node --test test/dealer-inventory-p1.test.mjs
       - name: Publicador Salesforce aislado
