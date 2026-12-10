@@ -1,9 +1,13 @@
 name: NV lifecycle isolated CI
 on:
   push:
+    branches:
+      - main
+      - nv-lifecycle-p1-p2-p3-data-20261210
     paths:
-      - 'lib/data-floor/nv/lifecycle-identity.js'
-      - 'test/nv-lifecycle-identity.test.js'
+      - 'lib/data-floor/nv/**'
+      - 'lib/p2/statistics/evidence-adapter.js'
+      - 'test/nv-lifecycle-*.test.js'
       - '.github/workflows/ci-nv-lifecycle.yml'
   workflow_dispatch:
 permissions:
@@ -11,11 +15,15 @@ permissions:
 jobs:
   synthetic:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit
       - run: node --check lib/data-floor/nv/lifecycle-identity.js
-      - run: node --test test/nv-lifecycle-identity.test.js
+      - run: node --check lib/data-floor/nv/lifecycle-evidence.js
+      - run: node --check lib/p2/statistics/evidence-adapter.js
+      - run: node --test test/nv-lifecycle-identity.test.js test/nv-lifecycle-evidence.test.js
+      - run: npm audit --audit-level=critical --omit=dev
