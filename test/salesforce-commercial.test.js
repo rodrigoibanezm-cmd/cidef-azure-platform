@@ -20,10 +20,10 @@ function bundle(network,quantity){
       sales_p1:{results:[{operation:{kind:'TOTAL'},evidence:{authority:'P1_CERTIFIED',
         measure:{id:'VIN_SALES'},coverage:{quality:{validation:{valid:true}}},
         payload:{value:quantity},evidence_id:'P1-'+network}}]},
-      facts:[{sale_date:'2026-11-07',quantity,brand_id:71,model_id:860,
+      facts:Array.from({length:quantity},()=>({sale_date:'2026-11-07',quantity:1,brand_id:71,model_id:860,
         brand:'FOTON',model:'Crew',seller_id:3,store_id:network==='OWN_STORES'?10:null,
         dealer_group_id:network==='DEALERS'?40:null,entity_label:'canonical',
-        vin:'VIN_MUST_NEVER_BE_DELIVERED',rut:'PII_MUST_NEVER_BE_DELIVERED'}],
+        vin:'VIN_MUST_NEVER_BE_DELIVERED',rut:'PII_MUST_NEVER_BE_DELIVERED'})),
       forum_p1:detail
     }};
 }
@@ -42,7 +42,7 @@ test('certified company snapshots combine both networks and preserve domains',as
   assert.equal(prepared.records.length,1);
   const row=prepared.records[0],payload=JSON.parse(row.Payload__c);
   assert.equal(payload.sales.total,3);
-  assert.deepEqual(payload.sales.networks.map(x=>x.total),[1,2]); // ORDER BY network
+  assert.deepEqual(payload.sales.networks.map(x=>x.total),[2,1]); // Canonical network sequence
   assert.equal(payload.sales.cells.reduce((n,c)=>n+c.units,0),3);
   assert.ok(payload.sales.cells.every(c=>c.family==='Comerciales'));
   assert.equal(payload.forum.networks.reduce((n,x)=>n+x.measures.UFIS.total,0),3);
