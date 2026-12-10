@@ -8,3 +8,6 @@ After existing certified FORUM/SALES publication, the same derived runner option
 - Este cambio es solo código fuente. **No desplegar ejecutor mientras no se haya validado e instalado primero el objeto privado + permiso de publisher Salesforce**, y no configurar/activar push sin autorización productiva. Necesario: test de payload y readback, validación CI y sesión admin/partner, monitorear límites de payload en corte real. Test fuente: `test/salesforce-commercial.test.js`.
 
 Ajuste de corte RVM: si el preliminar disponible es anterior al corte SALES, observa el último tramo semanal efectivamente cubierto y expone desde/hasta y fecha de snapshot; nunca proyecta inscripciones futuras ni fusiona identidades RVM.
+
+## Primer despliegue V2 verificado — 2026-12-10
+Imagen ACR publicada y validada en Action 48593850116, digest `sha256:d3dc8f9e639aa5f1e4f66baf1ba3b2f3d61e9f0c985a3995c8cf96d8ae752dc8`. Data Admin publicó el App Service (48594318621), asignó permiso mínimo de objeto privado a identidad institucional, y ejecutó Derivadas para fecha RAW 2026-12-10. Ejecución `614dc57d-f0db-462a-88d7-084fe0c86fca` succeeded 16:46:04Z. Stage `salesforce_commercial_aggregate` COMPLETED 16:45:48Z, published true, changed 7 meses (jun-dic), readback REST obligatorio. No se modificaron RAW, intradía ni jobs automáticos.
