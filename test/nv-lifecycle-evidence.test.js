@@ -62,7 +62,7 @@ test('no P3 output when coverage is insufficient',async()=>{
 test('cross-row operation/VIN combination never converts',async()=>{
  const e=await buildNvLifecycleEvidence({run_id:'r',run_hash:hash,
  feature_cutoff:date(1),outcome_cutoff:date(3)},{
- loadHistory:async()=>({...history,events:[{...mk(1),payload:{rows:[
+ loadHistory:async()=>({...history,events:[{...mk(1),run_hash:hash,payload:{rows:[
   {nro_operacion:'A',chasis:'Y'},{nro_operacion:'B',chasis:'X'}]}}]}),
  loadSales:async()=>factSet,journal:async()=>{}});
  assert.equal(e.results[0].outcome,'AMBIGUOUS');
