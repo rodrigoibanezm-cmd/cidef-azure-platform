@@ -5,6 +5,6 @@ RUN npm install --omit=dev --ignore-scripts
 COPY lib ./lib
 COPY src/loaders/sales ./src/loaders/sales
 COPY scripts/refresh-sales-sources-azure.js scripts/refresh-sales-derived-azure.js scripts/refresh-forum-ventas-snapshot-azure.js scripts/semantic-sales-prototype.mjs ./scripts/
-COPY scripts/publish-salesforce-snapshot.js ./scripts/
+COPY scripts/publish-salesforce-snapshot.js scripts/prepare-salesforce-commercial.js scripts/publish-salesforce-commercial.js ./scripts/
 COPY motor-test-azure/salesforce-snapshot.js ./motor-test-azure/
 CMD ["node", "scripts/refresh-sales-sources-azure.js"]
