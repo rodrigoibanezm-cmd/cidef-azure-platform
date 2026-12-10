@@ -57,9 +57,19 @@ function forumFor(bundle){
   return {status:'CERTIFIED',measures};
 }
 async function rvmWeek(period,cutoff){
-  const end=[monthEnd(period),cutoff].sort()[0],start=monday(end);
-  const evidence=await observeRvmEvidence({measure:'RVM_UNITS',evidence_shape:'DIMENSIONAL_QUANTITATIVE_DATASET',
+  let end=[monthEnd(period),cutoff].sort()[0],start=monday(end);
+  let evidence=await observeRvmEvidence({measure:'RVM_UNITS',evidence_shape:'DIMENSIONAL_QUANTITATIVE_DATASET',
     dimension:'BRAND',filters:{date_from:start,date_to:end}});
+  // Preliminary RVM often lags SALES. Report the latest actually covered
+  // observed week, rather than inventing zero registrations for future dates.
+  const snapshot=evidence.universe?.snapshot_date;
+  if(evidence.universe?.data_status==='PRELIMINARY'&&snapshot&&
+     snapshot<end&&snapshot>=period+'-01'){
+    end=snapshot;start=monday(end);
+    evidence=await observeRvmEvidence({measure:'RVM_UNITS',
+      evidence_shape:'DIMENSIONAL_QUANTITATIVE_DATASET',dimension:'BRAND',
+      filters:{date_from:start,date_to:end,data_status:'PRELIMINARY',snapshot_date:snapshot}});
+  }
   if(evidence.authority!=='P1_CERTIFIED'||evidence.status!=='CERTIFIED'||
      evidence.measure?.id!=='RVM_UNITS')throw fail('GLOBAL_RVM_P1_INVALID');
   const members=evidence.payload?.members||[];
