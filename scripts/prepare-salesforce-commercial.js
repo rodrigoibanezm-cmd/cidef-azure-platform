@@ -105,6 +105,12 @@ export async function prepareCommercialSnapshots(client,period,{rvm=rvmWeek,prec
     if(!indexed||NETWORKS.some(n=>!indexed.has(n)))continue;
     const bundles=NETWORKS.map(n=>indexed.get(n));
     const sales=bundles.map(b=>({...cellsFor(b),network:b.network}));
+    const modelIds=[...new Set(sales.flatMap(x=>x.cells.map(c=>c.model)).filter(Boolean))];
+    const familyRows=modelIds.length?(await client.query(
+      'SELECT modelo_id::text AS model_id,familia FROM public.modelos_master_v01 WHERE modelo_id::text=ANY($1::text[])',
+      [modelIds])).rows:[];
+    const families=new Map(familyRows.map(x=>[x.model_id,x.familia]));
+    for(const cell of sales.flatMap(x=>x.cells))cell.family=families.get(cell.model)||'SIN FAMILIA RESUELTA';
     const forum=bundles.map(b=>({network:b.network,...forumFor(b)}));
     const cutoff=bundles.map(b=>b.sales_cutoff).sort()[0];
     const rvmEvidence=await rvm(month,cutoff);
