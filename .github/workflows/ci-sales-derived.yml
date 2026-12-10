@@ -13,6 +13,8 @@ on:
       - 'scripts/refresh-sales-sources-azure.js'
       - 'lib/canonical/refresh-vehiculo-canonico-v01.js'
       - 'lib/canonical/vehiculo-salida-v01.js'
+      - 'lib/data-floor/inventoryCertifier.js'
+      - 'test/dealer-inventory-p1.test.mjs'
       - 'test/sales-source-refresh.test.js'
       - 'src/loaders/sales/sync-vehiculos-rvm.js'
       - 'test/sales-derived-orchestration.test.js'
@@ -59,6 +61,8 @@ jobs:
         env:
           PG_TEST_DATABASE_URL: postgresql://fixture:fixture@localhost:5432/fixture
         run: node --test test/sales-derived-orchestration.test.js test/sales-source-refresh.test.js test/sales-incremental-postgres.test.js
+      - name: Contrato P1 inventario dealers
+        run: node --test test/dealer-inventory-p1.test.mjs
       - name: Publicador Salesforce aislado
         run: node --test test/salesforce-snapshot-push.test.js motor-test-azure/salesforce-snapshot.test.js
       - name: Reconciliación RVM en PostgreSQL aislado
