@@ -152,6 +152,7 @@ export async function refreshRawDay({ client, container, date, loaders = LOADERS
         return { date, runId, signature, status: 'ALREADY_LOADED', previous: previous[0].result };
       }
       const [latest] = await queryDb('SELECT max(source_date)::text AS date FROM public.sales_raw_refresh_runs');
+      if (notesOnly && (!latest.date || date >= latest.date)) throw Error('NV backfill source must precede latest RAW date');
       if (!notesOnly && latest.date && date < latest.date) {
         throw new Error('Historical RAW replacement blocked: ' + date + ' before ' + latest.date);
       }
