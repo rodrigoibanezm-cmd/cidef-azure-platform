@@ -1,0 +1,28 @@
+name: Verify Salesforce Commercial Aggregate (source only)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/prepare-salesforce-commercial.js'
+      - 'scripts/publish-salesforce-commercial.js'
+      - 'scripts/refresh-sales-derived-azure.js'
+      - 'test/salesforce-commercial.test.js'
+      - '.github/workflows/verify-salesforce-commercial.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+      - name: Verify P1 aggregate parity and Salesforce delivery
+        run: node --test test/salesforce-commercial.test.js
