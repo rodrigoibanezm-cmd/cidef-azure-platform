@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { getAzurePool, closeAzurePool, azureCompatibleSql } from '../lib/azure-postgres.js';
 import { refreshVehiculoCanonicoV01 } from '../lib/canonical/refresh-vehiculo-canonico-v01.js';
+import { publishDealerInventorySnapshot } from '../lib/data-floor/inventoryCertifier.js';
 import { refreshDealerSellout } from '../lib/data-floor/refreshDealerSellout.js';
 import { validDate } from '../src/loaders/sales/source-io.js';
 import { syncVehiculosFromRvm } from '../src/loaders/sales/sync-vehiculos-rvm.js';
@@ -233,6 +234,11 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
     const selloutSignature = await fingerprint(client, ['vehiculo_canonico']);
     await runStage(client, cutoff, 'dealer_monthly_sellout_snapshots', selloutSignature,
       () => refreshDealerSellout((text, values) => sql(client, text, values)));
+    const inventorySignature = createHash('sha256')
+      .update(await fingerprint(client, ['vehiculo_canonico','versiones_master_v01','modelos_master_v01','marcas_master_v01']))
+      .update(readFileSync(new URL('../lib/data-floor/inventoryCertifier.js', import.meta.url))).digest('hex');
+    await runStage(client, cutoff, 'dealer_inventory_daily_snapshots', inventorySignature,
+      () => publishDealerInventorySnapshot(cutoff, (text, values) => sql(client, text, values)));
     const month = cutoff.slice(0, 7);
     const sellinSignature = await fingerprint(client, ['ventas_raw','vehiculo_canonico',
       'dealers_master','dealer_groups','producto_aliases_v01']);
@@ -262,7 +268,7 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
     }
     return { status: 'COMPLETED', source_dates: ordered, current_state_date: cutoff,
       stages: ['vehiculos_raw_rvm_sync','vehiculo_canonico','dealer_monthly_sellout_snapshots',
-        'dealer_monthly_model_sellin_snapshots','forum_ventas_snapshot_v01',
+        'dealer_inventory_daily_snapshots','dealer_monthly_model_sellin_snapshots','forum_ventas_snapshot_v01',
         ...(salesforceEnabled ? ['salesforce_sales_snapshot','salesforce_commercial_aggregate'] : [])] };
   } finally {
     try { if (locked) await sql(client, 'SELECT pg_advisory_unlock(hashtext($1))', [LOCK]); }
