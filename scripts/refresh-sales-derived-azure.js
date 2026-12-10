@@ -231,7 +231,7 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
         scope_reason: scope.reason, code_signature: codeSignature,
         master_signature: masterSignature, raw_state_signature: rawAfterRvm };
     });
-    const selloutSignature = await fingerprint(client, ['vehiculo_canonico']);
+    const selloutSignature = createHash('sha256').update(await fingerprint(client, ['vehiculo_canonico','versiones_master_v01','modelos_master_v01'])).update(readFileSync(new URL('../lib/data-floor/refreshDealerSellout.js', import.meta.url))).digest('hex');
     await runStage(client, cutoff, 'dealer_monthly_sellout_snapshots', selloutSignature,
       () => refreshDealerSellout((text, values) => sql(client, text, values)));
     const inventorySignature = createHash('sha256')
