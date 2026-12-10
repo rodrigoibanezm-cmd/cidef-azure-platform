@@ -10,7 +10,7 @@ import { run as sales } from './import-estadisticas-venta.js';
 import { run as salesNotes } from './import-notas-venta.js';
 import { run as creditNotes } from './import-notas-credito.js';
 import { queryDb } from './db.js';
-import { createContainer, inspectDay, inspectIntraday, validDate, withSourceContext } from './source-io.js';
+import { createContainer, inspectDay, inspectIntraday, validDate, withSourceContext, SOURCE_PREFIXES } from './source-io.js';
 
 const TABLES = ['vehiculos_raw', 'ventas_raw', 'notas_venta_raw', 'notas_credito_raw'];
 const LOADERS = [vehicles, sales, salesNotes, creditNotes];
@@ -129,10 +129,11 @@ export async function captureRawVinDelta(execute = queryDb) {
    rawBeforeSignature: delta.raw_before_signature };
 }
 // RAW-only mode deliberately has independent idempotence from full SALES refresh.
-export async function refreshRawDay({ client, container, date, loaders = LOADERS, runId, intraday=false }) {
-  const selected=intraday?await inspectIntraday(container,date):{files:await inspectDay(container,date),sequence:null};
+export async function refreshRawDay({ client, container, date, loaders = LOADERS, runId, intraday=false, notesOnly=false }) {
+  const selected=notesOnly ? {files:await inspectNotes(container,date),sequence:null}
+    : intraday?await inspectIntraday(container,date):{files:await inspectDay(container,date),sequence:null};
   const {files,sequence}=selected;
-  const signature = sourceSignature(files);
+  const signature = notesOnly ? createHash('sha256').update('NV_BACKFILL:'+sourceSignature(files)).digest('hex') : sourceSignature(files);
   const startedAt = Date.now();
   let stage = 'begin_transaction';
   await client.query('BEGIN');
@@ -151,7 +152,7 @@ export async function refreshRawDay({ client, container, date, loaders = LOADERS
         return { date, runId, signature, status: 'ALREADY_LOADED', previous: previous[0].result };
       }
       const [latest] = await queryDb('SELECT max(source_date)::text AS date FROM public.sales_raw_refresh_runs');
-      if (latest.date && date < latest.date) {
+      if (!notesOnly && latest.date && date < latest.date) {
         throw new Error('Historical RAW replacement blocked: ' + date + ' before ' + latest.date);
       }
       if(intraday){
@@ -162,13 +163,13 @@ export async function refreshRawDay({ client, container, date, loaders = LOADERS
       await queryDb('LOCK TABLE public.vehiculos_raw, public.ventas_raw, public.notas_venta_raw, public.notas_credito_raw IN SHARE ROW EXCLUSIVE MODE');
       await queryDb(`CREATE TEMP TABLE sales_raw_vin_before ON COMMIT DROP AS ${RAW_VIN_SIGNATURE_SQL}`);
       const sources = {};
-      for (const index of intraday?[1,2]:[0,1,2,3]) {
+      for (const index of notesOnly?[2]:intraday?[1,2]:[0,1,2,3]) {
         stage = 'load_' + TABLES[index];
-        sources[TABLES[index]] = await loaders[index](index === 0 ? { skipRvmSync: true } : undefined);
+        sources[TABLES[index]] = await loaders[index](notesOnly ? {historical:true} : index === 0 ? { skipRvmSync: true } : undefined);
       }
       const rawDelta = await captureRawVinDelta(queryDb);
       const result = { engine: 'refresh_sales_raw_v01', date, runId, signature,
-        status: 'LOADED', ...(intraday?{intraday_sequence:sequence}:{}), sources, rawDelta, elapsedMs: Date.now() - startedAt };
+        status: 'LOADED', ...(notesOnly?{notes_only:true}:{}), ...(intraday?{intraday_sequence:sequence}:{}), sources, rawDelta, elapsedMs: Date.now() - startedAt };
       stage = 'save_raw_history';
       await queryDb(`INSERT INTO public.sales_raw_refresh_runs
         (source_date, source_signature, run_id, sources, result)
@@ -184,8 +185,9 @@ export async function refreshRawDay({ client, container, date, loaders = LOADERS
   }
 }
 
-export async function runSalesRawRefresh({ dates, container, pool, log = () => {}, loaders, intraday=false } = {}) {
+export async function runSalesRawRefresh({ dates, container, pool, log = () => {}, loaders, intraday=false, notesOnly=false } = {}) {
   const ordered = normalizeDates(dates);
+  if(notesOnly && (intraday || ordered.length!==1))throw Error('NV recovery requires one date and no intraday');
   if(intraday&&ordered.length!==1)throw Error('Intraday requires one explicit date');
   container ||= createContainer();
   if (!pool) {
@@ -206,7 +208,7 @@ export async function runSalesRawRefresh({ dates, container, pool, log = () => {
     for (const date of ordered) {
       log({ runId, date, status: 'RUNNING', mode: 'RAW_ONLY' });
       try {
-        const result = await refreshRawDay({ client, container, date, loaders, runId, intraday });
+        const result = await refreshRawDay({ client, container, date, loaders, runId, intraday, notesOnly });
         results.push(result);
         log(result);
       } catch (error) {
@@ -316,4 +318,19 @@ export async function runSalesRefresh({ dates, container, pool, log = () => {},
       client.release(error);
     }
   }
+}
+
+// Exact NV object, without requiring the other three historical workbooks.
+async function inspectNotes(container,date) {
+  if(!validDate(date)) throw Error('Invalid NV source date');
+  const prefix=SOURCE_PREFIXES[2];
+  for(const suffix of [date.replaceAll('-','_'),date.replaceAll('-','')]) {
+    const Key=prefix+suffix+'.xlsx';
+    try {
+      const p=await container.getBlobClient(Key).getProperties();
+      if(!p.etag||!p.contentLength)throw Error('Empty NV source');
+      return [{Key,ETag:p.etag,LastModified:p.lastModified,size:p.contentLength,prefix}];
+    } catch(e) {if(e.statusCode!==404)throw e;}
+  }
+  throw Error('NV source not found for '+date);
 }
