@@ -98,13 +98,21 @@ async function runStage(client, date, stage, signature, work) {
       VALUES ($1::date,$2,$3,'FAILED',$4::jsonb)
       ON CONFLICT (source_date,stage,input_signature) DO UPDATE
       SET status='FAILED',result=excluded.result`,
-    [date, stage, signature, JSON.stringify({ code: error.code || error.name })]);
-    emit({ date, stage, status: 'FAILED', code: error.code || error.name });
+    [date, stage, signature, JSON.stringify(derivedErrorDiagnostic(error))]);
+    emit({ date, stage, status: 'FAILED', ...derivedErrorDiagnostic(error) });
     throw error;
   }
 }
 
 // Only a complete, continuous and unchanged RAW fingerprint chain is safe to scope.
+// Capture actionable diagnostics without logging SQL parameters, connection strings or stacks.
+export function derivedErrorDiagnostic(error) {
+  const redact = value => String(value ?? '').replace(/(?:postgres(?:ql)?|https?):\/\/[^\s]+/gi,'[redacted-url]').replace(/(?:password|passwd|secret|token)\s*[=:]\s*[^\s,;]+/gi,'[redacted]').slice(0,1000);
+  return {code: error?.code || error?.name || 'Error', message: redact(error?.message || error),
+    ...(error?.constraint ? {constraint: redact(error.constraint)} : {}),
+    ...(error?.table ? {table: redact(error.table)} : {})};
+}
+
 export async function planCanonicalScope(client, { masterSignature, codeSignature,
     currentRawSignature, rvmStage }) {
   const full = reason => ({ affectedVins: null, reason });
@@ -287,4 +295,4 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  main().catch(error => { emit({ status: 'FAILED', code: error.code || error.name }); process.exitCode = 1; });
+  main().catch(error => { emit({ status: 'FAILED', ...derivedErrorDiagnostic(error) }); process.exitCode = 1; });
