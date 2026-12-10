@@ -66,6 +66,7 @@ export async function run({ historical=false }={}) {
     rowsLoaded: parsed.rows.length,
     rowsExcludedByBrand: parsed.rows.length - rows.length,
     rowsFinal: rows.length,
+    ...(historical ? {rowsRecovered: result.rows_recovered} : {}),
     columnsSource: parsed.columns.length,
     columnsFinal: KEEP_COLUMNS.length,
     allowedBrands: [...ALLOWED_BRANDS],
