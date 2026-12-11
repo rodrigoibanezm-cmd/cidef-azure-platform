@@ -1,11 +1,5 @@
 name: Publish dealer sell-out snapshot
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'scripts/publish-dealer-sellout.js'
-      - 'lib/data-floor/refreshDealerSellout.js'
-      - '.github/workflows/publish-dealer-sellout.yml'
   workflow_dispatch:
 
 permissions:
