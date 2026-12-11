@@ -1,0 +1,57 @@
+name: Repair verified RVM product aliases
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  repair:
+    runs-on: ubuntu-24.04
+    environment: Production
+    timeout-minutes: 30
+    env:
+      AZURE_DATABASE_URL: ${{ secrets.AZURE_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-package-lock --ignore-scripts
+      - name: Register verified aliases and refresh affected VINs
+        run: |
+          node --input-type=module <<'EOF'
+          import {getAzurePool,closeAzurePool,azureCompatibleSql} from './lib/azure-postgres.js';
+          import {refreshVehiculoCanonicoV01} from './lib/canonical/refresh-vehiculo-canonico-v01.js';
+          const mappings=[
+            ['DFM','DONGFENG 007',12164],['DFM','DONGFENG 008',12165],
+            ['DFLM','T5 EVO 1.5 AT LUXURY',12094],['DFM','T5L 1.8T MT LUX',12091],
+            ['FOTON','MIDI CS 1.2',12048],['FOTON','MIDI DCAB 1.2',12049],
+            ['FOTON','MIDI REFRIGERADO 1.2',3028],['FOTON','TM5 CARGOBOX 1.6',12058],
+            ['ZNA DONGFENG','ZN1035UCX5-A',12116],['ZNA DONGFENG','ZN1035U5X5-A',12117]
+          ];
+          const client=await getAzurePool().connect();
+          const execute=async(sql,params=[]) => (await client.query(azureCompatibleSql(sql),params)).rows;
+          try {
+            await client.query('BEGIN');
+            const vins=new Set();
+            for(const [brand,model,version] of mappings){
+              const args=[brand,model,version];
+              const conflict=await execute(`SELECT 1 FROM producto_aliases_v01 WHERE fuente='vehiculos_raw' AND nivel='VERSION' AND upper(btrim(contexto_marca_raw))=$1 AND upper(btrim(valor_raw))=$2 AND (estado<>'RESUELTO' OR version_id IS DISTINCT FROM $3::bigint)`,args);
+              if(conflict.length)throw Error('Conflicting existing alias: '+brand+' '+model);
+              const masters=await execute(`SELECT v.version_id FROM versiones_master_v01 v JOIN modelos_master_v01 m USING(modelo_id) WHERE v.version_id=$3 AND m.marca_id=CASE WHEN $1='FOTON' THEN 89 ELSE 71 END AND $2 IS NOT NULL`,args);
+              if(masters.length!==1)throw Error('Missing expected master: '+version);
+              const affected=await execute(`SELECT vin FROM vehiculo_canonico WHERE version_id IS NULL AND NOT producto_conflicto AND upper(btrim(marca_raw))=$1 AND upper(btrim(modelo_raw))=$2 AND $3::bigint IS NOT NULL`,args);
+              affected.forEach(r=>vins.add(r.vin));
+              await execute(`INSERT INTO producto_aliases_v01(nivel,fuente,valor_raw,valor_normalizado,contexto_marca_raw,contexto_modelo_raw,marca_id,modelo_id,version_id,evidencia_tipo,estado)
+                SELECT 'VERSION','vehiculos_raw',$2,upper(btrim($2)),$1,m.nombre_canonico,m.marca_id,m.modelo_id,v.version_id,'VERIFIED_MASTER_MAPPING','RESUELTO'
+                FROM versiones_master_v01 v JOIN modelos_master_v01 m USING(modelo_id) WHERE v.version_id=$3
+                AND NOT EXISTS(SELECT 1 FROM producto_aliases_v01 a WHERE a.fuente='vehiculos_raw' AND a.nivel='VERSION' AND upper(btrim(a.contexto_marca_raw))=$1 AND upper(btrim(a.valor_raw))=$2)`,args);
+            }
+            if(vins.size){
+              await refreshVehiculoCanonicoV01({execute,affectedVins:[...vins]});
+              const [audit]=await execute('SELECT count(*)::int AS unresolved FROM vehiculo_canonico WHERE vin=ANY($1::text[]) AND version_id IS NULL',[[...vins]]);
+              if(audit.unresolved!==0)throw Error('Unresolved after refresh: '+audit.unresolved);
+            }
+            await client.query('COMMIT');
+            console.log(JSON.stringify({aliases:mappings.length,resolved_vins:vins.size}));
+          }catch(e){await client.query('ROLLBACK');throw e}finally{client.release();await closeAzurePool()}
+          EOF
