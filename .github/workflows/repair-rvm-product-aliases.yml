@@ -44,16 +44,16 @@ jobs:
             const vins=new Set();
             for(const [brand,model,version] of mappings){
               const args=[brand,model,version];
-              const conflict=await execute(`SELECT 1 FROM producto_aliases_v01 WHERE fuente='vehiculos_raw' AND nivel='VERSION' AND upper(btrim(contexto_marca_raw))=$1 AND upper(btrim(valor_raw))=$2 AND (estado<>'RESUELTO' OR version_id IS DISTINCT FROM $3::bigint)`,args);
+              const conflict=await execute(`SELECT 1 FROM producto_aliases_v01 WHERE fuente='vehiculos_raw' AND nivel='VERSION' AND upper(btrim(contexto_marca_raw))=$1::text AND upper(btrim(valor_raw))=$2::text AND (estado<>'RESUELTO' OR version_id IS DISTINCT FROM $3::bigint)`,args);
               if(conflict.length)throw Error('Conflicting existing alias: '+brand+' '+model);
-              const masters=await execute(`SELECT v.version_id FROM versiones_master_v01 v JOIN modelos_master_v01 m USING(modelo_id) WHERE v.version_id=$3 AND m.marca_id=CASE WHEN $1='FOTON' THEN 89 ELSE 71 END AND $2 IS NOT NULL`,args);
+              const masters=await execute(`SELECT v.version_id FROM versiones_master_v01 v JOIN modelos_master_v01 m USING(modelo_id) WHERE v.version_id=$3::bigint AND m.marca_id=CASE WHEN $1::text='FOTON' THEN 89 ELSE 71 END AND $2::text IS NOT NULL`,args);
               if(masters.length!==1)throw Error('Missing expected master: '+version);
-              const affected=await execute(`SELECT vin FROM vehiculo_canonico WHERE version_id IS NULL AND NOT producto_conflicto AND upper(btrim(marca_raw))=$1 AND upper(btrim(modelo_raw))=$2 AND $3::bigint IS NOT NULL`,args);
+              const affected=await execute(`SELECT vin FROM vehiculo_canonico WHERE version_id IS NULL AND NOT producto_conflicto AND upper(btrim(marca_raw))=$1::text AND upper(btrim(modelo_raw))=$2::text AND $3::bigint IS NOT NULL`,args);
               affected.forEach(r=>vins.add(r.vin));
               await execute(`INSERT INTO producto_aliases_v01(nivel,fuente,valor_raw,valor_normalizado,contexto_marca_raw,contexto_modelo_raw,marca_id,modelo_id,version_id,evidencia_tipo,estado)
-                SELECT 'VERSION','vehiculos_raw',$2,upper(btrim($2)),$1,m.nombre_canonico,m.marca_id,m.modelo_id,v.version_id,'VERIFIED_MASTER_MAPPING','RESUELTO'
-                FROM versiones_master_v01 v JOIN modelos_master_v01 m USING(modelo_id) WHERE v.version_id=$3
-                AND NOT EXISTS(SELECT 1 FROM producto_aliases_v01 a WHERE a.fuente='vehiculos_raw' AND a.nivel='VERSION' AND upper(btrim(a.contexto_marca_raw))=$1 AND upper(btrim(a.valor_raw))=$2)`,args);
+                SELECT 'VERSION','vehiculos_raw',$2::text,upper(btrim($2::text)),$1::text,m.nombre_canonico,m.marca_id,m.modelo_id,v.version_id,'VERIFIED_MASTER_MAPPING','RESUELTO'
+                FROM versiones_master_v01 v JOIN modelos_master_v01 m USING(modelo_id) WHERE v.version_id=$3::bigint
+                AND NOT EXISTS(SELECT 1 FROM producto_aliases_v01 a WHERE a.fuente='vehiculos_raw' AND a.nivel='VERSION' AND upper(btrim(a.contexto_marca_raw))=$1::text AND upper(btrim(a.valor_raw))=$2::text)`,args);
             }
             if(vins.size){
               await refreshVehiculoCanonicoV01({execute,affectedVins:[...vins]});
