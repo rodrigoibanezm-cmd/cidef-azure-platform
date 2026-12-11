@@ -9,6 +9,7 @@ jobs:
     environment: Production
     timeout-minutes: 30
     env:
+      AZURE_DB_CONNECT_TIMEOUT_MS: '60000'
       AZURE_DATABASE_URL: ${{ secrets.AZURE_DATABASE_URL }}
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +29,15 @@ jobs:
             ['FOTON','MIDI REFRIGERADO 1.2',3028],['FOTON','TM5 CARGOBOX 1.6',12058],
             ['ZNA DONGFENG','ZN1035UCX5-A',12116],['ZNA DONGFENG','ZN1035U5X5-A',12117]
           ];
-          const client=await getAzurePool().connect();
+          let client;
+          for(let attempt=1;attempt<=4;attempt++){
+            try{client=await getAzurePool().connect();break}
+            catch(error){
+              if(attempt===4)throw error;
+              console.warn('PostgreSQL connection attempt '+attempt+' failed: '+error.message);
+              await new Promise(resolve=>setTimeout(resolve,5000*attempt));
+            }
+          }
           const execute=async(sql,params=[]) => (await client.query(azureCompatibleSql(sql),params)).rows;
           try {
             await client.query('BEGIN');
