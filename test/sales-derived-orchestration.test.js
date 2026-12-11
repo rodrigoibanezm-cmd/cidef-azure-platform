@@ -106,3 +106,37 @@ test('unkeyed or discontinuous RAW snapshots cannot enter selective mode', async
     assert.equal(result.reason, 'RAW_CHAIN_NOT_CERTIFIED');
   }
 });
+
+test('product alias additions, removals and remaps scope VINs without a new RAW run', async () => {
+  const { planCanonicalScope } = await import('../scripts/refresh-sales-derived-azure.js');
+  const vin = 'LVAV2JVB4TE322929';
+  const before = [
+    {fuente:'vehiculos_raw',brand:'DFM',model:'A',version:'1'},
+    {fuente:'ventas_raw',brand:'DFM',model:'B',version:'2'},
+    {fuente:'notas_venta_raw',brand:'DFM',model:'D',version:'4'},
+  ];
+  const after = [
+    {...before[0],version:'3'},
+    {fuente:'vehiculos_raw',brand:'DFM',model:'C',version:'3'},
+    before[2],
+  ];
+  const client = {async query(sql,params) {
+    if (sql.includes("stage='vehiculo_canonico'")) return {rows:[{
+      completed_at:'2026-12-11T00:00:00Z',result:{
+        master_signature:'old',other_master_signature:'other',product_alias_state:before,
+        code_signature:'code',raw_state_signature:'raw',
+      }}]};
+    if (sql.includes('FROM public.sales_raw_refresh_runs')) return {rows:[]};
+    if (sql.includes('jsonb_to_recordset')) {
+      assert.deepEqual(JSON.parse(params[0]).map(r=>r.model).sort(),['A','B','C']);
+      return {rows:[{vin}]};
+    }
+    throw new Error('Unexpected SQL');
+  }};
+  const input = {masterSignature:'new',codeSignature:'code',currentRawSignature:'raw',
+    rvmStage:{skipped:true},aliasState:after,otherMasterSignature:'other'};
+  assert.deepEqual(await planCanonicalScope(client,input),
+    {affectedVins:[vin],reason:'VERIFIED_PRODUCT_ALIAS_DELTA'});
+  assert.equal((await planCanonicalScope(client,{...input,otherMasterSignature:'changed'})).affectedVins,null);
+  assert.equal((await planCanonicalScope(client,{...input,currentRawSignature:'untracked'})).affectedVins,null);
+});
