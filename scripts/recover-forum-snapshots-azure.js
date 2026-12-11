@@ -221,11 +221,14 @@ try {
 } finally { await closeAzurePool(); }
 }
 
-async function loadForumBacklog(fromDate) {
+export async function loadForumBacklog(fromDate, { container, loadDay = loadForumDay } = {}) {
+  assert.ok(validDate(fromDate), 'A valid YYYY-MM-DD Forum date is required');
+  if (!container) {
   const connection = process.env.AZURE_STORAGE_CONNECTION_STRING;
   assert.ok(connection, 'AZURE_STORAGE_CONNECTION_STRING is required');
-  const container = BlobServiceClient.fromConnectionString(connection)
+  container = BlobServiceClient.fromConnectionString(connection)
     .getContainerClient(process.env.AZURE_CONTAINER || 'cidef');
+  }
   const files = new Map();
   const pattern = /^Forum\/(Cotizacion|Precurse|Curse)_Cidef_(\d{8})\.csv$/;
   for await (const blob of container.listBlobsFlat({ prefix: 'Forum/' })) {
@@ -239,14 +242,14 @@ async function loadForumBacklog(fromDate) {
   const dates = [...files.keys()].sort();
   if (!dates.length) return { status: 'NO_NEW_FORUM_SNAPSHOT_FILES', from_date: fromDate, completed_dates: [] };
   const completed = [];
-  const lastDate = dates.at(-1);
-  for (let day = fromDate; day <= lastDate; day = new Date(Date.parse(day + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10)) {
-    const date = day;
-    if (!files.has(date) || files.get(date).size !== 3) {
+  // Forum does not generate a snapshot every calendar day (e.g. holidays).
+  // Only dates actually present in Blob are eligible; partial triplets still fail.
+  for (const date of dates) {
+    if (files.get(date).size !== 3) {
       throw new Error('Missing or incomplete FORUM files for ' + date + '; last completed: ' + (completed.at(-1) || 'none'));
     }
     try {
-      const result = await loadForumDay({ date, container });
+      const result = await loadDay({ date, container });
       completed.push(date);
       console.log(JSON.stringify(result));
     } catch (error) {
