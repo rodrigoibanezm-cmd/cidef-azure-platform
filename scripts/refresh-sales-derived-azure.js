@@ -114,8 +114,40 @@ export function derivedErrorDiagnostic(error) {
     ...(error?.table ? {table: redact(error.table)} : {})};
 }
 
+// Effective aliases, using the same keys and ambiguity rule as canonical resolution.
+async function productAliasState(client) {
+  return sql(client, `SELECT fuente,upper(btrim(contexto_marca_raw)) AS brand,
+    upper(btrim(valor_raw)) AS model,min(version_id)::text AS version
+    FROM producto_aliases_v01 WHERE nivel='VERSION' AND estado='RESUELTO'
+      AND fuente IN ('vehiculos_raw','ventas_raw','notas_venta_raw')
+      AND contexto_marca_raw IS NOT NULL
+    GROUP BY 1,2,3 HAVING count(DISTINCT version_id)=1 ORDER BY 1,2,3`);
+}
+async function changedAliasVins(client, before, after) {
+  const key = r => JSON.stringify([r.fuente,r.brand,r.model]);
+  const old = new Map(before.map(r=>[key(r),r]));
+  const next = new Map(after.map(r=>[key(r),r]));
+  const keys = [...new Set([...old.keys(),...next.keys()])]
+    .filter(k=>old.get(k)?.version!==next.get(k)?.version);
+  if (!keys.length) return [];
+  const rows = await sql(client, `WITH keys AS (
+    SELECT * FROM jsonb_to_recordset($1::jsonb) AS k(fuente text,brand text,model text)
+  ), candidates AS (
+    SELECT upper(btrim(v.vin_chasis)) AS vin FROM vehiculos_raw v JOIN keys k
+      ON k.fuente='vehiculos_raw' AND k.brand=upper(btrim(v.marca)) AND k.model=upper(btrim(v.modelo))
+    UNION
+    SELECT upper(btrim(v.nro_vin_chasis)) FROM ventas_raw v JOIN keys k
+      ON k.fuente='ventas_raw' AND k.brand=upper(btrim(v.desc_mae_marca)) AND k.model=upper(btrim(v.desc_articulo))
+    UNION
+    SELECT upper(btrim(n.chasis)) FROM notas_venta_raw n JOIN keys k
+      ON k.fuente='notas_venta_raw' AND k.brand=upper(btrim(n.desc_mae_marca)) AND k.model=upper(btrim(n.modelo_comercial))
+  ) SELECT DISTINCT c.vin FROM candidates c JOIN vehiculos_raw v ON upper(btrim(v.vin_chasis))=c.vin
+    WHERE c.vin ~ '^[A-HJ-NPR-Z0-9]{17}$'`,[JSON.stringify(keys.map(k=>next.get(k)||old.get(k)))]);
+  return rows.map(r=>r.vin);
+}
+
 export async function planCanonicalScope(client, { masterSignature, codeSignature,
-    currentRawSignature, rvmStage }) {
+    currentRawSignature, rvmStage, aliasState = null, otherMasterSignature = null }) {
   const full = reason => ({ affectedVins: null, reason });
   if (!rvmStage?.skipped && Number(rvmStage?.result?.rows_updated || 0) !== 0)
     return full('RVM_UPDATED');
@@ -124,13 +156,17 @@ export async function planCanonicalScope(client, { masterSignature, codeSignatur
     WHERE stage='vehiculo_canonico' AND status='COMPLETED'
     ORDER BY completed_at DESC LIMIT 1`);
   if (!baseline?.result?.raw_state_signature ||
-      baseline.result.master_signature !== masterSignature ||
       baseline.result.code_signature !== codeSignature)
+    return full('NO_COMPATIBLE_BASELINE');
+  const mastersChanged = baseline.result.master_signature !== masterSignature;
+  if (mastersChanged && (!Array.isArray(aliasState) ||
+      !Array.isArray(baseline.result.product_alias_state) || !otherMasterSignature ||
+      baseline.result.other_master_signature !== otherMasterSignature))
     return full('NO_COMPATIBLE_BASELINE');
   const runs = await sql(client, `SELECT result FROM public.sales_raw_refresh_runs
     WHERE completed_at > $1::timestamptz ORDER BY completed_at, run_id`,
     [baseline.completed_at]);
-  if (!runs.length) return full('NO_NEW_RAW_CHANGE_SET');
+  if (!runs.length && baseline.result.raw_state_signature !== currentRawSignature) return full('NO_NEW_RAW_CHANGE_SET');
   let previousHash = baseline.result.raw_state_signature;
   const changed = new Set();
   for (const { result } of runs) {
@@ -147,7 +183,10 @@ export async function planCanonicalScope(client, { masterSignature, codeSignatur
     previousHash = delta.rawStateSignature;
   }
   if (previousHash !== currentRawSignature) return full('RAW_CHANGED_OUTSIDE_LEDGER');
-  return { affectedVins: [...changed].sort(), reason: 'VERIFIED_RAW_DELTA' };
+  if (mastersChanged) {
+    for (const vin of await changedAliasVins(client, baseline.result.product_alias_state, aliasState)) changed.add(vin);
+  }
+  return { affectedVins: [...changed].sort(), reason: mastersChanged ? 'VERIFIED_PRODUCT_ALIAS_DELTA' : 'VERIFIED_RAW_DELTA' };
 }
 export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
   if (!Array.isArray(sourceDates) || !sourceDates.length ||
@@ -207,22 +246,27 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
     const codeSignature = canonicalCodeSignature.digest('hex');
     const canonicalSignature = createHash('sha256')
       .update(await fingerprint(client, INPUTS))
-      .update(codeSignature).digest('hex');
+      .update(codeSignature).update('product-alias-scope-v1').digest('hex');
     let scope = { affectedVins: null, reason: 'INCREMENTAL_DISABLED' };
     let masterSignature = null;
     let rawAfterRvm = null;
+    let aliasState = null;
+    let otherMasterSignature = null;
     if (incrementalEnabled) {
       masterSignature = await fingerprint(client, [
         'producto_aliases_v01','dealers_master','dealer_aliases',
         'sucursales_master','sucursal_aliases','dealer_groups',
       ]);
+      aliasState = await productAliasState(client);
+      otherMasterSignature = await fingerprint(client, ['dealers_master','dealer_aliases',
+        'sucursales_master','sucursal_aliases','dealer_groups']);
       const rvmChanged = !rvmStage.skipped && Number(rvmStage.result?.rows_updated || 0) !== 0;
       rawAfterRvm = rvmChanged
         ? (await sql(client, RAW_STATE_SIGNATURE_SQL))[0]?.signature
         : rawBeforeRvm;
       if (!rawBeforeRvm || !rawAfterRvm) throw new Error('RAW_STATE_SIGNATURE_MISSING');
       scope = await planCanonicalScope(client, {
-        masterSignature, codeSignature, currentRawSignature: rawBeforeRvm, rvmStage,
+        masterSignature, codeSignature, currentRawSignature: rawBeforeRvm, rvmStage, aliasState, otherMasterSignature,
       });
     }
     emit({ date: cutoff, stage: 'canonical_scope', reason: scope.reason,
@@ -238,7 +282,8 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
       return { rows_upserted: result.base.rows_upserted, rows_deleted: result.base.rows_deleted,
         strategy: result.strategy, affected_vin_count: affectedVins?.length ?? null,
         scope_reason: scope.reason, code_signature: codeSignature,
-        master_signature: masterSignature, raw_state_signature: rawAfterRvm };
+        master_signature: masterSignature, raw_state_signature: rawAfterRvm,
+        product_alias_state: aliasState, other_master_signature: otherMasterSignature };
     });
     const rvmCanonicalSignature = createHash('sha256')
       .update(await fingerprint(client, ['rvm_raw','vehiculo_canonico','producto_aliases_v01','versiones_master_v01','modelos_master_v01','dealer_groups','sucursales_master']))
