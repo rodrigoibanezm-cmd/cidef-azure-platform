@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { getAzurePool, closeAzurePool, azureCompatibleSql } from '../lib/azure-postgres.js';
 import { refreshVehiculoCanonicoV01 } from '../lib/canonical/refresh-vehiculo-canonico-v01.js';
 import { publishDealerInventorySnapshot } from '../lib/data-floor/inventoryCertifier.js';
+import { refreshRvmCanonico } from '../lib/rvm/refresh-rvm-canonico.js';
 import { refreshDealerSellout } from '../lib/data-floor/refreshDealerSellout.js';
 import { validDate } from '../src/loaders/sales/source-io.js';
 import { syncVehiculosFromRvm } from '../src/loaders/sales/sync-vehiculos-rvm.js';
@@ -239,6 +240,11 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
         scope_reason: scope.reason, code_signature: codeSignature,
         master_signature: masterSignature, raw_state_signature: rawAfterRvm };
     });
+    const rvmCanonicalSignature = createHash('sha256')
+      .update(await fingerprint(client, ['rvm_raw','vehiculo_canonico','producto_aliases_v01','versiones_master_v01','modelos_master_v01','dealer_groups','sucursales_master']))
+      .update(readFileSync(new URL('../lib/rvm/refresh-rvm-canonico.js', import.meta.url))).digest('hex');
+    await runStage(client, cutoff, 'rvm_canonico', rvmCanonicalSignature,
+      () => refreshRvmCanonico((text, values) => sql(client, text, values)));
     const selloutSignature = createHash('sha256').update(await fingerprint(client, ['vehiculo_canonico','versiones_master_v01','modelos_master_v01'])).update(readFileSync(new URL('../lib/data-floor/refreshDealerSellout.js', import.meta.url))).digest('hex');
     await runStage(client, cutoff, 'dealer_monthly_sellout_snapshots', selloutSignature,
       () => refreshDealerSellout((text, values) => sql(client, text, values)));
@@ -275,7 +281,7 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
         () => pushCommercialSnapshots(global.records));
     }
     return { status: 'COMPLETED', source_dates: ordered, current_state_date: cutoff,
-      stages: ['vehiculos_raw_rvm_sync','vehiculo_canonico','dealer_monthly_sellout_snapshots',
+      stages: ['vehiculos_raw_rvm_sync','vehiculo_canonico','rvm_canonico','dealer_monthly_sellout_snapshots',
         'dealer_inventory_daily_snapshots','dealer_monthly_model_sellin_snapshots','forum_ventas_snapshot_v01',
         ...(salesforceEnabled ? ['salesforce_sales_snapshot','salesforce_commercial_aggregate'] : [])] };
   } finally {
