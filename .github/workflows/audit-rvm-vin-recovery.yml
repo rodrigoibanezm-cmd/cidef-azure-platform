@@ -1,0 +1,30 @@
+name: Auditar recuperación VIN RVM (solo lectura)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    environment: Production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund pg@8
+      - name: Check syntax and run read-only diagnostic
+        env:
+          AZURE_DATABASE_URL: ${{ secrets.AZURE_DATABASE_URL }}
+          PGOPTIONS: '-c default_transaction_read_only=on'
+        run: |
+          node --check scripts/audit-rvm-vin-recovery.mjs
+          node scripts/audit-rvm-vin-recovery.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rvm-vin-recovery-audit
+          path: audit-rvm/
+          retention-days: 7
+          if-no-files-found: error
