@@ -5,10 +5,6 @@ name: Deploy Inteligencia Comercial staging to Azure
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/deploy-inteligencia-comercial-staging.yml'
 
 permissions:
   contents: read
