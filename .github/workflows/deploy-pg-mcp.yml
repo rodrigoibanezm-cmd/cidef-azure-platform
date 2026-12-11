@@ -1,22 +1,6 @@
 name: Deploy PostgreSQL MCP to Azure
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'mcp/**'
-      - 'lib/**'
-      - '!lib/p3/**'
-      - 'scripts/verify-sales-p1.js'
-      - 'scripts/verify-rvm-p1.js'
-      - 'scripts/verify-crm-p1.js'
-      - 'scripts/verify-forum-p1.js'
-      - 'scripts/verify-como-vamos-p1.js'
-      - 'scripts/install-forum-universe-view.js'
-      - 'scripts/forum-raw-inventory.js'
-      - 'scripts/recover-forum-snapshots-azure.js'
-      - 'Dockerfile.pg-mcp'
-      - '.github/workflows/deploy-pg-mcp.yml'
   workflow_dispatch:
 
 permissions:
