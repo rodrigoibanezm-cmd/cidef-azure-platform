@@ -16,7 +16,7 @@ test('RVM authority, stale preliminary removal, historical safety, SELL_OUT and 
   try {
     await execute('BEGIN');
     // Prior SALES fixture leaves tables behind; isolate this test transactionally.
-    await execute('DROP TABLE IF EXISTS public.vehiculos_raw, public.rvm_raw, public.vehiculo_canonico, public.dealer_monthly_sellout_snapshots, public.dealer_monthly_product_sellout_snapshots, public.versiones_master_v01, public.modelos_master_v01');
+    await execute('DROP TABLE IF EXISTS public.vehiculos_raw, public.rvm_raw, public.rvm_canonico, public.vehiculo_canonico, public.dealer_monthly_sellout_snapshots, public.dealer_monthly_product_sellout_snapshots, public.versiones_master_v01, public.modelos_master_v01');
     await execute('CREATE TABLE public.vehiculos_raw (vin_chasis text PRIMARY KEY)');
     await execute('CREATE TABLE public.rvm_raw (vin text, n_chasis text, fecha date, patente text, data_status text, snapshot_date date, fecha_ingesta timestamptz)');
     await execute('CREATE TABLE public.vehiculo_canonico (vin text PRIMARY KEY, fecha_inscripcion_rvm date, dealer_group_id bigint, marca_raw text, canal_salida text, vendido boolean, version_id bigint)');
@@ -53,7 +53,21 @@ test('RVM authority, stale preliminary removal, historical safety, SELL_OUT and 
     const statement = source.match(/WITH synced AS \(\s*UPDATE public\.vehiculo_canonico[\s\S]*?SELECT count\(\*\)::int AS updated FROM synced/);
     assert.ok(statement);
     assert.equal((await execute(statement[0]))[0].updated,6);
-    await refreshDealerSellout(execute);
+    // Simulate authoritative canonical RVM observations, including chassis-only matches.
+    await execute('ALTER TABLE public.rvm_raw ADD COLUMN documento_origen text, ADD COLUMN source_row integer, ADD COLUMN region_propietario text');
+    await execute(`UPDATE public.rvm_raw SET documento_origen='fixture',
+      source_row=ascii(coalesce(vin,n_chasis)),
+      region_propietario=CASE coalesce(vin,n_chasis) WHEN 'B' THEN 'Valparaíso' WHEN 'G' THEN 'VALPARAÍSO' WHEN 'D' THEN 'MAULE' WHEN 'H' THEN 'MAULE' ELSE 'ATACAMA' END`);
+    await execute(`CREATE TABLE public.rvm_canonico AS
+      SELECT coalesce(vin,n_chasis) AS vin_resuelto,fecha,documento_origen,source_row,data_status,snapshot_date
+      FROM public.rvm_raw WHERE coalesce(vin,n_chasis) IN ('B','D','G','H')`);
+    const publication=await refreshDealerSellout(execute);
+    assert.equal(publication.region_reconciliation_mismatches,0);
+    assert.deepEqual(await execute(`SELECT region,sum(units::int)::int AS n
+      FROM public.dealer_monthly_product_sellout_snapshots
+      CROSS JOIN LATERAL jsonb_each_text(owner_regions) AS r(region,units)
+      GROUP BY region ORDER BY region COLLATE "C"`),[
+      {region:'MAULE',n:2},{region:'Sin identificar',n:2},{region:'VALPARAÍSO',n:2}]);
     assert.deepEqual(await execute("SELECT period,vin_count FROM public.dealer_monthly_sellout_snapshots ORDER BY period"),[
       {period:'2026-08',vin_count:1},{period:'2026-09',vin_count:1},
       {period:'2026-10',vin_count:2},{period:'2026-11',vin_count:2}]);
