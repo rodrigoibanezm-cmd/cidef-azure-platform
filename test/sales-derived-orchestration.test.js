@@ -140,3 +140,18 @@ test('product alias additions, removals and remaps scope VINs without a new RAW 
   assert.equal((await planCanonicalScope(client,{...input,otherMasterSignature:'changed'})).affectedVins,null);
   assert.equal((await planCanonicalScope(client,{...input,currentRawSignature:'untracked'})).affectedVins,null);
 });
+
+test('closed sell-in snapshots are selected only when their closing cutoff is incomplete', async () => {
+  const { incompleteClosedSellinPeriods } = await import('../scripts/refresh-sales-derived-azure.js');
+  const rows = [{period:'2026-11',cutoff:'2026-11-30'}];
+  const client = { async query(statement, params) {
+    assert.deepEqual(params,['2026-12']);
+    assert.match(statement,/WHERE period < \$1/);
+    assert.match(statement,/HAVING min\(cutoff_date\) </);
+    return {rows};
+  }};
+  assert.deepEqual(await incompleteClosedSellinPeriods(client,'2026-12'),rows);
+  const runner = await readFile(new URL('scripts/refresh-sales-derived-azure.js', root),'utf8');
+  assert.match(runner,/publishCurrentDealerSellin\(period, end, pool, client\)/);
+  assert.match(runner,/JSON\.stringify\(incompleteSellin\)/);
+});
