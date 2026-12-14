@@ -1,6 +1,6 @@
 // NV history reconstruction; optional explicit --persist to isolated PostgreSQL history.
 // Default is read-only. No customer data in logs. No P1 certification implied.
-// Persist full history from earliest available source; immutable source versions, atomic commit.
+// Persist incrementally from the latest immutable compatible run; atomic publication.
 // Run inside the existing SALES loader environment: node scripts/reconstruct-nv-history.js FROM TO
 // Dates refer to the source filename, NOT the historical ingestion time.
 // Each source is a full snapshot; absence is not a cancellation.
@@ -125,29 +125,111 @@ function selfTest(){
   assert.equal(prev.get('2').firstPaid,'2026-06-01');
   assert.equal(days('2024-02-28','2024-03-01').length,3);
   assert.throws(()=>days('2026-02-30','2026-03-01'));
+  const restored=restoreState([{nv:'1',present:true,observed:events.filter(e=>e.nv==='1'&&e.rows).at(-1)},
+    {nv:'2',present:true,observed:events.filter(e=>e.nv==='2'&&e.rows).at(-1)}]);
+  assert.deepEqual([...restored].map(([id,x])=>[id,x.sig,x.firstSeen,x.firstPaid,x.present]),
+    [...prev].map(([id,x])=>[id,x.sig,x.firstSeen,x.firstPaid,x.present]));
+  const absent=restoreState([{nv:'2',present:false,observed:events.filter(e=>e.nv==='2'&&e.rows).at(-1)}]);
+  assert.equal(absent.get('2').present,false);assert.equal(absent.get('2').firstPaid,'2026-06-01');
+  const base={to:'2026-06-02',sources:[{source_date:'2026-06-01',source:{aliases:[{key:'a',etag:'v1'}]}}]};
+  const range=days('2026-06-01','2026-06-03'),candidates=new Map([['2026-06-01',['a']],['2026-06-03',['b']]]);
+  assert.deepEqual(incrementalDates(range,candidates,base,new Map([['a','v1']])),['2026-06-03']);
+  assert.throws(()=>incrementalDates(range,candidates,base,new Map([['a','v2']])),{code:'NV_HISTORICAL_SOURCE_CHANGED'});
+  assert.throws(()=>incrementalDates(range,new Map([...candidates,['2026-06-02',['late']]]),base,new Map([['a','v1']])),{code:'NV_HISTORICAL_SOURCE_CHANGED'});
+  assert.deepEqual(incrementalDates(range.slice(0,2),candidates,base,new Map([['a','v1']])),[]);
   console.log('NV reconstruction self-test passed');
 }
+
+function restoreState(latest){
+  const previous=new Map();
+  for(const e of latest){
+    const p=e.observed;
+    if(!p||!Array.isArray(p.rows)||!p.rows.length||!p.first_observed||previous.has(e.nv))
+      throw Error('Invalid persisted NV state');
+    // JSONB reorders object keys; restore the original FIELDS order before hashing.
+    const rows=p.rows.map(r=>Object.fromEntries(FIELDS.map(k=>[k,r[k]??null])));
+    previous.set(e.nv,{rows:e.present?rows:undefined,sig:hash(rows),abono:p.abono,
+      identity_conflict:p.identity_conflict,firstSeen:p.first_observed,firstPaid:p.first_abono_observed,
+      firstSeenLeftCensored:p.first_observed_left_censored,paidLeftCensored:p.abono_left_censored,present:e.present});
+  }
+  return previous;
+}
+function incrementalDates(expected,candidates,base,etags){
+  if(!base)return expected;
+  const old=new Map(base.sources.map(e=>[e.source_date,e.source.aliases]));
+  for(const date of expected.filter(d=>d<=base.to)){
+    const keys=candidates.get(date)||[],aliases=old.get(date)||[];
+    if(keys.length!==aliases.length||keys.some(k=>!etags.get(k)||!aliases.some(a=>a.key===k&&a.etag===etags.get(k))))
+      throw Object.assign(Error('Historical source changed; explicit repair required'),{code:'NV_HISTORICAL_SOURCE_CHANGED'});
+  }
+  return expected.filter(d=>d>base.to);
+}
+async function readBase(from,to){
+  const connection=process.env.AZURE_DATABASE_URL;
+  if(!connection||!new URL(connection).hostname.endsWith('.postgres.database.azure.com'))
+    throw Error('Azure PostgreSQL connection required');
+  const {getAzurePool,closeAzurePool}=await import('../lib/azure-postgres.js');
+  const pool=getAzurePool();
+  try{
+    const {rows:[tables]}=await pool.query("SELECT to_regclass('public.nv_history_runs_v01') AS runs,to_regclass('public.nv_history_events_v01') AS events");
+    if(!tables.runs&&!tables.events)return null;
+    if(!tables.runs||!tables.events)throw Error('Incomplete history schema');
+    const {rows:[run]}=await pool.query("SELECT run_hash,source_from::text AS from,source_to::text AS to,manifest FROM public.nv_history_runs_v01 ORDER BY source_to DESC,created_at DESC,run_hash DESC LIMIT 1");
+    if(!run)return null;
+    if(run.from!==from||run.to>to||run.manifest?.format_version!==1)
+      throw Object.assign(Error('Requested range incompatible with persisted history'),{code:'NV_HISTORY_RANGE_MISMATCH'});
+    const {rows:sources}=await pool.query("SELECT payload FROM public.nv_history_events_v01 WHERE run_hash=$1 AND event='SOURCE_MANIFEST' ORDER BY source_date",[run.run_hash]);
+    run.sources=sources.map(r=>r.payload);
+    if(run.sources.length!==run.manifest.source_days||run.sources.some(e=>!Array.isArray(e.source?.aliases)))
+      throw Error('Invalid persisted source manifest');
+    return run;
+  }finally{await closeAzurePool();}
+}
+async function readBaseState(base){
+  const {getAzurePool,closeAzurePool}=await import('../lib/azure-postgres.js');
+  try{
+    const {rows}=await getAzurePool().query(`
+      WITH last_event AS (SELECT DISTINCT ON (nv) nv,event FROM public.nv_history_events_v01
+        WHERE run_hash=$1 AND nv<>'' ORDER BY nv,source_date DESC),
+      last_observed AS (SELECT DISTINCT ON (nv) nv,payload FROM public.nv_history_events_v01
+        WHERE run_hash=$1 AND nv<>'' AND event<>'NOT_OBSERVED' ORDER BY nv,source_date DESC)
+      SELECT l.nv,l.event<>'NOT_OBSERVED' AS present,o.payload AS observed
+      FROM last_event l JOIN last_observed o USING(nv)`,[base.run_hash]);
+    const state=restoreState(rows);
+    if(state.size!==base.manifest.distinct_nv)throw Error('Persisted NV state count mismatch');
+    return state;
+  }finally{await closeAzurePool();}
+}
+
 let stage='initialization',activeDate=null;
-async function reconstruct(from,to,output){
+async function reconstruct(from,to,output,base=null){
   const expected=days(from,to);
   const { createContainer }=await import('../src/loaders/sales/source-io.js');
   const { parseSheet }=await import('../src/loaders/sales/xlsx.js');
   // Reuse the existing loader's secret-backed storage connection inside Azure.
   const container=createContainer();
-  const candidates=new Map();
+  const candidates=new Map(),etags=new Map();
   stage='list_blobs';
   for await(const blob of container.listBlobsFlat({prefix:PREFIX})){
     const date=sourceDate(blob.name);
     if(!date||date<from||date>to)continue;
     if(!candidates.has(date))candidates.set(date,[]);
     candidates.get(date).push(blob.name);
+    etags.set(blob.name,blob.properties?.etag);
   }
   if(!candidates.size)throw Error('No daily NV sources found in requested range');
   const missing=expected.filter(d=>!candidates.has(d));
+  stage='validate_persisted_sources';
+  const todo=incrementalDates(expected,candidates,base,etags);
+  const newDays=todo.filter(d=>candidates.has(d));
+  if(base&&!newDays.length){console.log(JSON.stringify({status:'NV_HISTORY_UNCHANGED',run_hash:base.run_hash,through:base.to,downloaded_days:0}));return false;}
+  stage='restore_persisted_state';
+  let previous=base?await readBaseState(base):new Map(),previousDate=base?.sources.at(-1)?.source_date??null;
+  let events=base?.manifest.change_events??0,rows=0,duplicates=0,unresolved=base?.manifest.unresolved_nv_rows??0,conflicts=base?.manifest.identity_conflict_observations??0;
+  console.log(JSON.stringify({status:'NV_INCREMENTAL_PLAN',reused_days:base?.sources.length??0,download_days:newDays.length}));
   const stream=output?createWriteStream(output,{flags:'wx',mode:0o600}):null;
-  let previous=new Map(),previousDate=null,events=0,rows=0,duplicates=0,unresolved=0,conflicts=0;
   try{
-    for(const date of expected){
+    for(const date of todo){
       const keys=candidates.get(date);if(!keys)continue;
       // Deterministic order; same-day aliases must represent the same normalized observations.
       activeDate=date;
@@ -156,7 +238,7 @@ async function reconstruct(from,to,output){
       for(const candidate of keys){
         stage='blob_properties';
         const blob=container.getBlobClient(candidate),props=await blob.getProperties();
-        if(!props.etag||!props.contentLength)throw Error('Empty/unversioned NV source');
+        if(!props.etag||!props.contentLength||props.etag!==etags.get(candidate))throw Error('Empty/unversioned or changed NV source');
         stage='download_blob';
         const bytes=await blob.downloadToBuffer(undefined,undefined,{conditions:{ifMatch:props.etag}});
         stage='parse_nv_sheet';
@@ -180,13 +262,14 @@ async function reconstruct(from,to,output){
         for(const e of pending)if(!stream.write(JSON.stringify(e)+'\n'))await once(stream,'drain');
       }
       previousDate=date;
+      console.log(JSON.stringify({status:'NV_SOURCE_PROCESSED',source_date:date}));
     }
     if(stream){
       const completion={event:'RECONSTRUCTION_COMPLETE',format_version:1,from,to,
         source_days:candidates.size,source_files:[...candidates.values()].reduce((n,keys)=>n+keys.length,0),
         missing_source_days:missing,distinct_nv:previous.size,change_events:events,
         unresolved_nv_rows:unresolved,identity_conflict_observations:conflicts,
-        temporal_semantics:'SOURCE_FILENAME_DATE_NOT_VERIFIED_AVAILABLE_AT'};
+        temporal_semantics:'SOURCE_FILENAME_DATE_NOT_VERIFIED_AVAILABLE_AT',...(base?{parent_run_hash:base.run_hash}: {})};
       stream.end(JSON.stringify(completion)+'\n');await finished(stream);
     }
     // Public Actions logs: coverage only; never output customer, NV, VIN or receipt data.
@@ -196,6 +279,7 @@ async function reconstruct(from,to,output){
       exact_duplicate_rows:duplicates,unresolved_nv_rows:unresolved,identity_conflict_observations:conflicts,
       temporal_semantics:'SOURCE_FILENAME_DATE_NOT_VERIFIED_AVAILABLE_AT',persistent_output:Boolean(stream),
       certified:false},null,2));
+    return true;
   }catch(err){
     if(stream)stream.destroy();
     // Errors can include source cell values. Never print those in public Actions.
@@ -207,7 +291,7 @@ async function reconstruct(from,to,output){
 // binds a full reconstruction to its input versions, range and quality counters.
 // A repeat of the same reconstruction is a no-op; a different source version is
 // preserved as a separate run. Never overwrite RAW or silently extend a prior run.
-async function persistHistory(file){
+async function persistHistory(file,base=null){
   const connection=process.env.AZURE_DATABASE_URL;
   if(!connection||!new URL(connection).hostname.endsWith('.postgres.database.azure.com'))
     throw Error('Azure PostgreSQL connection required');
@@ -218,8 +302,9 @@ async function persistHistory(file){
     // First pass: validate completeness and calculate a deterministic content hash.
     // Do not open a DB transaction while downloading or parsing source workbooks.
     const digest=createHash('sha256');
-    let completion=null,manifestCount=0,eventCount=0,priorDate=null,source=null;
-    const dates=new Set(),ids=new Set();
+    let completion=null,manifestCount=base?.sources.length??0,eventCount=base?.manifest.change_events??0,priorDate=base?.sources.at(-1)?.source_date??null,source=null;
+    const dates=new Set(base?.sources.map(e=>e.source_date)??[]),ids=new Set();
+    if(base)digest.update('NV_INCREMENTAL_V1:'+base.run_hash+'\n');
     for await(const line of createInterface({input:createReadStream(file),crlfDelay:Infinity})){
       const e=JSON.parse(line);
       if(completion)throw Error('Unexpected record after completion');
@@ -238,7 +323,8 @@ async function persistHistory(file){
       ids.add(e.nv);eventCount++;
     }
     if(!completion||completion.format_version!==1||manifestCount!==completion.source_days||
-      eventCount!==completion.change_events||ids.size!==completion.distinct_nv||!manifestCount)
+      eventCount!==completion.change_events||(!base&&ids.size!==completion.distinct_nv)||!manifestCount||
+      (base&&completion.parent_run_hash!==base.run_hash))
       throw Error('Incomplete reconstruction');
     const expected=days(completion.from,completion.to);
     const missing=expected.filter(d=>!dates.has(d));
@@ -254,8 +340,13 @@ async function persistHistory(file){
     await client.query("CREATE TABLE IF NOT EXISTS public.nv_history_events_v01 (run_hash text NOT NULL REFERENCES public.nv_history_runs_v01(run_hash), source_date date NOT NULL, nv text NOT NULL, event text NOT NULL CHECK(event IN ('SOURCE_MANIFEST','FIRST_OBSERVED','REAPPEARED','STATE_CHANGED','NOT_OBSERVED')), payload jsonb NOT NULL, PRIMARY KEY(run_hash,source_date,nv), CHECK((event='SOURCE_MANIFEST')=(nv='')))");
     // Avoid granting public access to individual NV records.
     await client.query('REVOKE ALL ON public.nv_history_runs_v01, public.nv_history_events_v01 FROM PUBLIC');
+    if(base){
+      const {rows:[latest]}=await client.query("SELECT run_hash FROM public.nv_history_runs_v01 ORDER BY source_to DESC,created_at DESC,run_hash DESC LIMIT 1");
+      if(latest?.run_hash!==base.run_hash)throw Object.assign(Error('History advanced concurrently'),{code:'NV_HISTORY_CONCURRENT_UPDATE'});
+    }
     const inserted=await client.query('INSERT INTO public.nv_history_runs_v01(run_hash,source_from,source_to,manifest) VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT DO NOTHING RETURNING run_hash',[runHash,completion.from,completion.to,JSON.stringify(completion)]);
     if(inserted.rowCount){
+      if(base)await client.query('INSERT INTO public.nv_history_events_v01(run_hash,source_date,nv,event,payload) SELECT $1,source_date,nv,event,payload FROM public.nv_history_events_v01 WHERE run_hash=$2',[runHash,base.run_hash]);
       let batch=[];
       async function flush(){
         if(!batch.length)return;
@@ -272,7 +363,7 @@ async function persistHistory(file){
     }
     const counts=await client.query("SELECT count(*) FILTER(WHERE event='SOURCE_MANIFEST')::int AS sources,count(*) FILTER(WHERE event<>'SOURCE_MANIFEST')::int AS events,count(DISTINCT nv) FILTER(WHERE nv<>'')::int AS notes FROM public.nv_history_events_v01 WHERE run_hash=$1",[runHash]);
     const observed=counts.rows[0];
-    if(observed.sources!==manifestCount||observed.events!==eventCount||observed.notes!==ids.size)
+    if(observed.sources!==manifestCount||observed.events!==eventCount||observed.notes!==completion.distinct_nv)
       throw Error('Persisted count mismatch');
     await client.query('COMMIT');
     console.log(JSON.stringify({status:'NV_HISTORY_PERSISTED_RESEARCH_ONLY',run_hash:runHash,
@@ -296,10 +387,13 @@ async function main(){
   const directory=await mkdtemp(join(tmpdir(),'nv-history-'));
   try{
     const file=join(directory,'history.ndjson');
-    await reconstruct(from,to,file);
+    days(from,to);
+    stage='read_persisted_manifest';
+    const base=await readBase(from,to);
+    if(!await reconstruct(from,to,file,base))return;
     stage='validate_reconstruction';
     activeDate=null;
-    await persistHistory(file);
+    await persistHistory(file,base);
   }finally{
     await rm(directory,{recursive:true,force:true});
   }
