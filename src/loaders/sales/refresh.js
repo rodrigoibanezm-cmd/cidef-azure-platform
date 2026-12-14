@@ -226,49 +226,87 @@ export async function runSalesRawRefresh({ dates, container, pool, log = () => {
   }
 }
 
+// One recognition cutoff for the existing published history; replace only changed months.
 export async function publishCurrentDealerSellin(period, cutoff, pool, transactionClient = null) {
-  const filters = { commercial_universe: 'DEALERS', sales_source: 'SALES',
-    date_from: period + '-01', date_to: cutoff };
-  const preparation = await prepareSalesInput();
-  const evidence = await observeSales({ measure: 'VIN_SALES', filters }, preparation);
-  const fetched = await fetchSales({
-    filters, fields: ['sale_date', 'dealer_group_id', 'brand_id', 'model_id', 'quantity'],
-  }, preparation);
-  if (evidence.status !== 'CERTIFIED' || evidence.authority !== 'P1_CERTIFIED' ||
-      !evidence.evidence_id || !fetched.quality?.validation?.valid ||
-      fetched.rows.reduce((sum, row) => sum + Number(row.quantity), 0) !== evidence.payload.value) {
-    throw new Error('P1_SALES_NOT_RECONCILED: ' + period);
-  }
-  const groups = new Map();
-  let unresolvedModels = 0;
-  for (const sale of fetched.rows) {
-    const dealer = sale.dealer_group_id == null ? 0 : Number(sale.dealer_group_id);
-    // 0 is an explicit unresolved-model bucket, not a fabricated model identity.
-    const brand = Number(sale.brand_id);
-    const model = sale.model_id == null ? 0 : Number(sale.model_id);
-    if (String(sale.sale_date).slice(0, 7) !== period || !Number.isSafeInteger(dealer) ||
-        !Number.isSafeInteger(brand) || brand <= 0 ||
-        !Number.isSafeInteger(model) || model < 0) {
-      throw new Error('INVALID_SELLIN_DIMENSIONS: ' + period);
-    }
-    if (model === 0) unresolvedModels += Number(sale.quantity);
-    const key = [dealer, brand, model].join('|');
-    groups.set(key, (groups.get(key) || 0) + Number(sale.quantity));
-  }
   const client = transactionClient || await pool.connect();
   try {
     if (!transactionClient) await client.query('BEGIN');
-    await client.query('DELETE FROM dealer_monthly_model_sellin_snapshots WHERE period=$1', [period]);
-    for (const [key, units] of groups) {
-      const [dealer, brand, model] = key.split('|').map(Number);
-      await client.query(`INSERT INTO dealer_monthly_model_sellin_snapshots
-        (period, dealer_group_id, brand_id, model_id, vin_sales, cutoff_date, sales_evidence_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [period, dealer, brand, model, units, cutoff, evidence.evidence_id]);
+    const {rows: existing} = await client.query(`SELECT period, dealer_group_id, brand_id,
+      model_id, vin_sales, cutoff_date::text AS cutoff_date
+      FROM dealer_monthly_model_sellin_snapshots ORDER BY period`);
+    // A historical retry must not roll back a more recent publication.
+    if (existing.some(row => row.cutoff_date > cutoff)) {
+      if (!transactionClient) await client.query('COMMIT');
+      return {period,status:'SKIPPED',reason:'NEWER_SELLIN_CUTOFF_EXISTS'};
     }
+    const firstPeriod = existing[0]?.period ?? period;
+    const filters = { commercial_universe: 'DEALERS', sales_source: 'SALES',
+      date_from: firstPeriod + '-01', date_to: cutoff };
+    const preparation = await prepareSalesInput();
+    const evidence = await observeSales({ measure: 'VIN_SALES', filters }, preparation);
+    const fetched = await fetchSales({
+      filters, fields: ['sale_date', 'dealer_group_id', 'brand_id', 'model_id', 'quantity'],
+    }, preparation);
+    if (evidence.status !== 'CERTIFIED' || evidence.authority !== 'P1_CERTIFIED' ||
+        !evidence.evidence_id || !fetched.quality?.validation?.valid ||
+        fetched.rows.reduce((sum, row) => sum + Number(row.quantity), 0) !== evidence.payload.value) {
+      throw new Error('P1_SALES_NOT_RECONCILED: ' + period);
+    }
+    const previous = new Map(), next = new Map(), periodCutoffs = new Map();
+    for (const row of existing) {
+      if (!previous.has(row.period)) previous.set(row.period, new Map());
+      previous.get(row.period).set([row.dealer_group_id,row.brand_id,row.model_id].join('|'), Number(row.vin_sales));
+      if (!periodCutoffs.has(row.period)) periodCutoffs.set(row.period, new Set());
+      periodCutoffs.get(row.period).add(row.cutoff_date);
+    }
+    let unresolvedModels = 0;
+    for (const sale of fetched.rows) {
+      const salePeriod = String(sale.sale_date).slice(0, 7);
+      const dealer = sale.dealer_group_id == null ? 0 : Number(sale.dealer_group_id);
+      const brand = Number(sale.brand_id);
+      const model = sale.model_id == null ? 0 : Number(sale.model_id);
+      const quantity = Number(sale.quantity);
+      if (salePeriod < firstPeriod || salePeriod > period || !Number.isSafeInteger(dealer) ||
+          !Number.isSafeInteger(brand) || brand <= 0 ||
+          !Number.isSafeInteger(model) || model < 0 || !Number.isSafeInteger(quantity)) {
+        throw new Error('INVALID_SELLIN_DIMENSIONS: ' + salePeriod);
+      }
+      if (model === 0 && salePeriod === period) unresolvedModels += Number(sale.quantity);
+      if (!next.has(salePeriod)) next.set(salePeriod, new Map());
+      const groups = next.get(salePeriod);
+      const key = [dealer, brand, model].join('|');
+      groups.set(key, (groups.get(key) || 0) + quantity);
+    }
+    const changed = [];
+    const periods = [...new Set([...previous.keys(), ...next.keys(), period])].sort();
+    for (const month of periods) {
+      const before = previous.get(month) ?? new Map();
+      const groups = next.get(month) ?? new Map();
+      const [year, monthNumber] = month.split('-').map(Number);
+      const end = month === period ? cutoff :
+        new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10);
+      const dates = periodCutoffs.get(month);
+      if (before.size === groups.size && [...groups].every(([key,value]) => before.get(key) === value) &&
+          (!groups.size || (dates?.size === 1 && dates.has(end)))) continue;
+      await client.query('DELETE FROM dealer_monthly_model_sellin_snapshots WHERE period=$1', [month]);
+      for (const [key, units] of groups) {
+        const [dealer, brand, model] = key.split('|').map(Number);
+        await client.query(`INSERT INTO dealer_monthly_model_sellin_snapshots
+          (period, dealer_group_id, brand_id, model_id, vin_sales, cutoff_date, sales_evidence_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [month, dealer, brand, model, units, end, evidence.evidence_id]);
+      }
+      changed.push({period:month,units:[...groups.values()].reduce((a,b)=>a+b,0)});
+    }
+    const current = next.get(period) ?? new Map();
+    const {rows:[check]} = await client.query(`SELECT coalesce(sum(vin_sales),0)::text AS units
+      FROM dealer_monthly_model_sellin_snapshots WHERE period BETWEEN $1 AND $2`,[firstPeriod,period]);
+    if (Number(check.units) !== evidence.payload.value) throw new Error('SELLIN_PERSISTENCE_NOT_RECONCILED');
     if (!transactionClient) await client.query('COMMIT');
-    return { period, status: 'UPDATED', units: evidence.payload.value,
-      rows: groups.size, unresolved_model_vin: unresolvedModels };
+    return { period, status: 'UPDATED', units: [...current.values()].reduce((a,b)=>a+b,0),
+      rows: current.size, unresolved_model_vin: unresolvedModels,
+      recognition_cutoff:cutoff, history_from:firstPeriod, history_units:evidence.payload.value,
+      sales_evidence_id:evidence.evidence_id, changed_periods:changed };
   } catch (error) { if (!transactionClient) await client.query('ROLLBACK'); throw error; }
   finally { if (!transactionClient) client.release(); }
 }
