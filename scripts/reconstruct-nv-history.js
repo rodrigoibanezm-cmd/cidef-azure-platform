@@ -503,10 +503,12 @@ async function main(){
     days(from,to);
     stage='read_persisted_manifest';
     const base=await readBase(from,to);
-    if(!await reconstruct(from,to,file,base))return;
-    stage='validate_reconstruction';
-    activeDate=null;
-    await persistHistory(file,base);
+    if(await reconstruct(from,to,file,base)){
+      stage='validate_reconstruction';
+      activeDate=null;
+      await persistHistory(file,base);
+    }
+    await publishPaidSnapshot();
   }finally{
     await rm(directory,{recursive:true,force:true});
   }
