@@ -141,6 +141,9 @@ function selfTest(){
   assert.throws(()=>incrementalDates(range,candidates,base,new Map([['a','v2']])),{code:'NV_HISTORICAL_SOURCE_CHANGED'});
   assert.throws(()=>incrementalDates(range,new Map([...candidates,['2026-06-02',['late']]]),base,new Map([['a','v1']])),{code:'NV_HISTORICAL_SOURCE_CHANGED'});
   assert.deepEqual(incrementalDates(range.slice(0,2),candidates,base,new Map([['a','v1']])),[]);
+  validatePaidSnapshot([{date:'2026-06-01',expected:2,observed:2,paid:1}],1);
+  assert.throws(()=>validatePaidSnapshot([{date:'2026-06-01',expected:2,observed:1,paid:1}],1));
+  assert.throws(()=>validatePaidSnapshot([{date:'2026-06-01',expected:2,observed:2,paid:3}],1));
   console.log('NV reconstruction self-test passed');
 }
 
@@ -389,6 +392,104 @@ async function persistHistory(file,base=null){
     await closeAzurePool();
   }
 }
+// Daily aggregate for V2. Publish only exact manifested dates, with no
+// individual notes exposed. Reuse the history job and its transaction lock.
+function validatePaidSnapshot(rows,count){
+  if(!Number.isSafeInteger(count)||count<1||rows.length!==count||
+    new Set(rows.map(r=>r.date)).size!==count||rows.some(r=>!iso(r.date)||
+    !Number.isSafeInteger(r.expected)||r.expected<0||r.expected!==r.observed||
+    !Number.isSafeInteger(r.paid)||r.paid<0||r.paid>r.observed))
+    throw Object.assign(Error('NV paid snapshot parity failed'),{code:'NV_PAID_PARITY_FAILED'});
+}
+async function publishPaidSnapshot(){
+  stage='publish_nv_paid_snapshot';
+  const {getAzurePool,closeAzurePool}=await import('../lib/azure-postgres.js');
+  let client;
+  try{
+    client=await getAzurePool().connect();
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('cidef_nv_history_v01'))");
+    const {rows:[run]}=await client.query('SELECT run_hash,manifest FROM public.nv_history_runs_v01 ORDER BY source_to DESC,created_at DESC,run_hash DESC LIMIT 1');
+    if(!run)throw Error('NV history missing');
+    const {rows}=await client.query(`
+      WITH spans AS MATERIALIZED (
+        SELECT nv,event,payload,source_date,lead(source_date) OVER(PARTITION BY nv ORDER BY source_date) AS until
+        FROM public.nv_history_events_v01 WHERE run_hash=$1 AND event<>'SOURCE_MANIFEST'
+      ), own_aliases AS (
+        SELECT upper(trim(a.valor_raw)) AS alias FROM sucursal_aliases a LEFT JOIN sucursales_master m USING(sucursal_id)
+        WHERE a.fuente='notas_venta_raw' AND a.validated GROUP BY 1
+        HAVING count(DISTINCT a.sucursal_id)=1 AND bool_and(coalesce(m.tipo_canal='CIDEF' AND lower(trim(m.nombre_canonico))<>'casa matriz',false))
+      ), states AS MATERIALIZED (
+        SELECT s.source_date,s.until,EXISTS(SELECT 1 FROM own_aliases a WHERE a.alias=upper(trim(n.store))) AND coalesce(n.eligible,false) AS paid
+        FROM spans s CROSS JOIN LATERAL (
+          SELECT max(r->>'desc_sucursal_vta') AS store,
+          bool_and(coalesce(trim(r->>'factura'),'') IN ('','0'))
+          AND count(DISTINCT nullif(upper(trim(r->>'chasis')),''))=1
+          AND count(DISTINCT nullif(upper(trim(r->>'desc_sucursal_vta')),''))<=1
+          AND bool_or(coalesce(trim(r->>'numero_recibo'),'') NOT IN ('','0')
+          AND CASE WHEN trim(r->>'importe') ~ '^[0-9]+
+  const [from,to,option,...rest]=process.argv.slice(2);
+  if(rest.length)throw Error('Unexpected arguments');
+  if(option!=='--persist'){
+    if(option?.startsWith('--'))throw Error('Unknown option');
+    return reconstruct(from,to,option);
+  }
+  const directory=await mkdtemp(join(tmpdir(),'nv-history-'));
+  try{
+    const file=join(directory,'history.ndjson');
+    days(from,to);
+    stage='read_persisted_manifest';
+    const base=await readBase(from,to);
+    if(!await reconstruct(from,to,file,base)){await publishPaidSnapshot();return;}
+    stage='validate_reconstruction';
+    activeDate=null;
+    await persistHistory(file,base);
+    await publishPaidSnapshot();
+  }finally{
+    await rm(directory,{recursive:true,force:true});
+  }
+}
+if(process.argv[2]==='--self-test')selfTest();
+else await main().catch(err=>{
+  // Allow only safe machine codes, never arbitrary error messages, tokens or cell values.
+  const rawCode=err?.code??err?.details?.errorCode;
+  const code=typeof rawCode==='string'&&/^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(rawCode)?rawCode:null;
+  const status=Number.isInteger(err?.statusCode)?err.statusCode:null;
+  console.error(JSON.stringify({status:'NV_RECONSTRUCTION_FAILED',stage,source_date:activeDate,http_status:status,error_code:code}));
+  process.exitCode=1;
+});
+ THEN trim(r->>'importe')::numeric ELSE 0 END>0) AS eligible
+          FROM jsonb_array_elements(s.payload->'rows') r
+        ) n WHERE s.event<>'NOT_OBSERVED'
+      ), deltas AS (
+        SELECT day,sum(observed)::int AS observed,sum(paid)::int AS paid FROM (
+          SELECT source_date AS day,1 AS observed,paid::int AS paid FROM states
+          UNION ALL SELECT until,-1,-(paid::int) FROM states WHERE until IS NOT NULL
+        ) x GROUP BY day
+      ), dates AS (
+        SELECT source_date,(payload->>'notes')::int AS expected FROM public.nv_history_events_v01 WHERE run_hash=$1 AND event='SOURCE_MANIFEST'
+      ) SELECT d.source_date::text AS date,d.expected,
+        sum(coalesce(x.observed,0)) OVER(ORDER BY d.source_date)::int AS observed,
+        sum(coalesce(x.paid,0)) OVER(ORDER BY d.source_date)::int AS paid
+      FROM dates d LEFT JOIN deltas x ON x.day=d.source_date ORDER BY d.source_date
+    `,[run.run_hash]);
+    validatePaidSnapshot(rows,run.manifest.source_days);
+    await client.query(`CREATE TABLE IF NOT EXISTS public.nv_paid_daily_snapshot_v01 (
+      run_hash text PRIMARY KEY REFERENCES public.nv_history_runs_v01(run_hash),
+      payload jsonb NOT NULL,published_at timestamptz NOT NULL DEFAULT now()
+    )`);
+    const payload={authority:'OPERATIONAL_UNCERTIFIED',network:'OWN_STORES',measure:'ACTIVE_PAID_NV',
+      temporal_semantics:'SOURCE_FILENAME_DATE_NOT_VERIFIED_AVAILABLE_AT',
+      scope:'ARCHIVED_BRANDS_VALIDATED_UNAMBIGUOUS_OWN_STORE_ALIASES',
+      rule_version:1,observations:rows.map(({date,paid})=>({date,value:paid}))};
+    await client.query(`INSERT INTO public.nv_paid_daily_snapshot_v01(run_hash,payload) VALUES($1,$2::jsonb)
+      ON CONFLICT(run_hash) DO UPDATE SET payload=excluded.payload,published_at=now()`,[run.run_hash,JSON.stringify(payload)]);
+    await client.query('COMMIT');
+    console.log(JSON.stringify({status:'NV_PAID_SNAPSHOT_READY',run_hash:run.run_hash,days:rows.length,certified:false}));
+  }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});throw e;}
+  finally{if(client)client.release();await closeAzurePool();}
+}
+
 async function main(){
   const [from,to,option,...rest]=process.argv.slice(2);
   if(rest.length)throw Error('Unexpected arguments');
