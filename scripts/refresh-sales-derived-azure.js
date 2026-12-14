@@ -319,9 +319,12 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
     const month = cutoff.slice(0, 7);
     const incompleteSellin = await incompleteClosedSellinPeriods(client, month);
     const sellinSignature = createHash('sha256')
-      .update(await fingerprint(client, ['ventas_raw','vehiculo_canonico',
-        'dealers_master','dealer_groups','producto_aliases_v01']))
-      .update(JSON.stringify(incompleteSellin)).update('sellin-close-v1').digest('hex');
+      .update(await fingerprint(client, [...INPUTS,'vehiculo_canonico',
+        'marcas_master_v01','modelos_master_v01','versiones_master_v01']))
+      .update(JSON.stringify(incompleteSellin))
+      .update(process.env.SALES_COMMERCIAL_DATE_ADJUSTMENTS ?? '')
+      .update(process.env.SALES_HISTORICAL_UNRESOLVED_VINS ?? '')
+      .update('sellin-common-cutoff-v1').digest('hex');
     await runStage(client, cutoff, 'dealer_monthly_model_sellin_snapshots', sellinSignature, async () => {
       const repaired = [];
       for (const {period, cutoff: end} of incompleteSellin)
