@@ -308,7 +308,7 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
       .update(readFileSync(new URL('../lib/ventas/commercialMonth.js', import.meta.url))).digest('hex');
     await runStage(client, cutoff, 'rvm_canonico', rvmCanonicalSignature,
       () => refreshRvmCanonico((text, values) => sql(client, text, values)));
-    const selloutSignature = createHash('sha256').update(await fingerprint(client, ['vehiculo_canonico','versiones_master_v01','modelos_master_v01'])).update(readFileSync(new URL('../lib/data-floor/refreshDealerSellout.js', import.meta.url))).digest('hex');
+    const selloutSignature = createHash('sha256').update(rvmCanonicalSignature).update(await fingerprint(client, ['vehiculo_canonico','versiones_master_v01','modelos_master_v01'])).update(readFileSync(new URL('../lib/data-floor/refreshDealerSellout.js', import.meta.url))).digest('hex');
     await runStage(client, cutoff, 'dealer_monthly_sellout_snapshots', selloutSignature,
       () => refreshDealerSellout((text, values) => sql(client, text, values)));
     const inventorySignature = createHash('sha256')
