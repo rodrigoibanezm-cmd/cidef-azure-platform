@@ -298,8 +298,14 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
         product_alias_state: aliasState, other_master_signature: otherMasterSignature };
     });
     const rvmCanonicalSignature = createHash('sha256')
-      .update(await fingerprint(client, ['rvm_raw','vehiculo_canonico','producto_aliases_v01','versiones_master_v01','modelos_master_v01','dealer_groups','sucursales_master']))
-      .update(readFileSync(new URL('../lib/rvm/refresh-rvm-canonico.js', import.meta.url))).digest('hex');
+      .update(await fingerprint(client, ['rvm_raw','vehiculo_canonico','ventas_raw','vehiculos_raw','dealers_master','producto_aliases_v01','versiones_master_v01','modelos_master_v01','dealer_groups','sucursales_master']))
+      .update(readFileSync(new URL('../lib/rvm/refresh-rvm-canonico.js', import.meta.url)))
+      .update(readFileSync(new URL('../lib/ventas/loadVentasRows.js', import.meta.url)))
+      .update(readFileSync(new URL('../lib/ventas/resolveVentasRecognition.js', import.meta.url)))
+      .update(readFileSync(new URL('../lib/ventas-commercial/buildVentasCommercialContext.js', import.meta.url)))
+      .update(readFileSync(new URL('../lib/ventas/commercialDateAdjustments.js', import.meta.url)))
+      .update(readFileSync(new URL('../lib/ventas/ventasContextUtils.js', import.meta.url)))
+      .update(readFileSync(new URL('../lib/ventas/commercialMonth.js', import.meta.url))).digest('hex');
     await runStage(client, cutoff, 'rvm_canonico', rvmCanonicalSignature,
       () => refreshRvmCanonico((text, values) => sql(client, text, values)));
     const selloutSignature = createHash('sha256').update(await fingerprint(client, ['vehiculo_canonico','versiones_master_v01','modelos_master_v01'])).update(readFileSync(new URL('../lib/data-floor/refreshDealerSellout.js', import.meta.url))).digest('hex');
