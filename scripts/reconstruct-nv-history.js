@@ -134,6 +134,10 @@ function selfTest(){
   const base={to:'2026-06-02',sources:[{source_date:'2026-06-01',source:{aliases:[{key:'a',etag:'v1'}]}}]};
   const range=days('2026-06-01','2026-06-03'),candidates=new Map([['2026-06-01',['a']],['2026-06-03',['b']]]);
   assert.deepEqual(incrementalDates(range,candidates,base,new Map([['a','v1']])),['2026-06-03']);
+  assert.deepEqual(incrementalDates(range,candidates,base,new Map([['a','"v1"']])),['2026-06-03']);
+  assert.equal(sameEtag('"0x8DF547EB185100A"','0x8DF547EB185100A'),true);
+  assert.equal(sameEtag(null,null),false);
+  assert.equal(sameEtag('"v1"','v2'),false);
   assert.throws(()=>incrementalDates(range,candidates,base,new Map([['a','v2']])),{code:'NV_HISTORICAL_SOURCE_CHANGED'});
   assert.throws(()=>incrementalDates(range,new Map([...candidates,['2026-06-02',['late']]]),base,new Map([['a','v1']])),{code:'NV_HISTORICAL_SOURCE_CHANGED'});
   assert.deepEqual(incrementalDates(range.slice(0,2),candidates,base,new Map([['a','v1']])),[]);
@@ -154,13 +158,21 @@ function restoreState(latest){
   }
   return previous;
 }
+function sameEtag(a,b){
+  const normalize=v=>typeof v==='string'?v.trim().replace(/^"([^"]+)"$/,'$1'):'';
+  const x=normalize(a),y=normalize(b);
+  return Boolean(x&&y&&x===y);
+}
 function incrementalDates(expected,candidates,base,etags){
   if(!base)return expected;
   const old=new Map(base.sources.map(e=>[e.source_date,e.source.aliases]));
   for(const date of expected.filter(d=>d<=base.to)){
     const keys=candidates.get(date)||[],aliases=old.get(date)||[];
-    if(keys.length!==aliases.length||keys.some(k=>!etags.get(k)||!aliases.some(a=>a.key===k&&a.etag===etags.get(k))))
+    if(keys.length!==aliases.length||keys.some(k=>!etags.get(k)||!aliases.some(a=>a.key===k&&sameEtag(a.etag,etags.get(k))))){
+      activeDate=date;
+      console.error(JSON.stringify({status:'NV_HISTORICAL_SOURCE_MISMATCH',source_date:date,expected:aliases.map(a=>({key:a.key,etag:a.etag})),actual:keys.map(key=>({key,etag:etags.get(key)??null}))}));
       throw Object.assign(Error('Historical source changed; explicit repair required'),{code:'NV_HISTORICAL_SOURCE_CHANGED'});
+    }
   }
   return expected.filter(d=>d>base.to);
 }
@@ -238,7 +250,7 @@ async function reconstruct(from,to,output,base=null){
       for(const candidate of keys){
         stage='blob_properties';
         const blob=container.getBlobClient(candidate),props=await blob.getProperties();
-        if(!props.etag||!props.contentLength||props.etag!==etags.get(candidate))throw Error('Empty/unversioned or changed NV source');
+        if(!props.etag||!props.contentLength||!sameEtag(props.etag,etags.get(candidate)))throw Error('Empty/unversioned or changed NV source');
         stage='download_blob';
         const bytes=await blob.downloadToBuffer(undefined,undefined,{conditions:{ifMatch:props.etag}});
         stage='parse_nv_sheet';
