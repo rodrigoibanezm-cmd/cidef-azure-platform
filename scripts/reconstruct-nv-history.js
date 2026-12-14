@@ -411,6 +411,7 @@ async function publishPaidSnapshot(){
     await client.query("SELECT pg_advisory_xact_lock(hashtext('cidef_nv_history_v01'))");
     const {rows:[run]}=await client.query('SELECT run_hash,manifest FROM public.nv_history_runs_v01 ORDER BY source_to DESC,created_at DESC,run_hash DESC LIMIT 1');
     if(!run)throw Error('NV history missing');
+    stage='nv_paid_aggregate_sql';
     const {rows}=await client.query(`
       WITH spans AS MATERIALIZED (
         SELECT nv,event,payload,source_date,lead(source_date) OVER(PARTITION BY nv ORDER BY source_date) AS until
@@ -427,38 +428,7 @@ async function publishPaidSnapshot(){
           AND count(DISTINCT nullif(upper(trim(r->>'chasis')),''))=1
           AND count(DISTINCT nullif(upper(trim(r->>'desc_sucursal_vta')),''))<=1
           AND bool_or(coalesce(trim(r->>'numero_recibo'),'') NOT IN ('','0')
-          AND CASE WHEN trim(r->>'importe') ~ '^[0-9]+
-  const [from,to,option,...rest]=process.argv.slice(2);
-  if(rest.length)throw Error('Unexpected arguments');
-  if(option!=='--persist'){
-    if(option?.startsWith('--'))throw Error('Unknown option');
-    return reconstruct(from,to,option);
-  }
-  const directory=await mkdtemp(join(tmpdir(),'nv-history-'));
-  try{
-    const file=join(directory,'history.ndjson');
-    days(from,to);
-    stage='read_persisted_manifest';
-    const base=await readBase(from,to);
-    if(!await reconstruct(from,to,file,base)){await publishPaidSnapshot();return;}
-    stage='validate_reconstruction';
-    activeDate=null;
-    await persistHistory(file,base);
-    await publishPaidSnapshot();
-  }finally{
-    await rm(directory,{recursive:true,force:true});
-  }
-}
-if(process.argv[2]==='--self-test')selfTest();
-else await main().catch(err=>{
-  // Allow only safe machine codes, never arbitrary error messages, tokens or cell values.
-  const rawCode=err?.code??err?.details?.errorCode;
-  const code=typeof rawCode==='string'&&/^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(rawCode)?rawCode:null;
-  const status=Number.isInteger(err?.statusCode)?err.statusCode:null;
-  console.error(JSON.stringify({status:'NV_RECONSTRUCTION_FAILED',stage,source_date:activeDate,http_status:status,error_code:code}));
-  process.exitCode=1;
-});
- THEN trim(r->>'importe')::numeric ELSE 0 END>0) AS eligible
+          AND CASE WHEN trim(r->>'importe') ~ '^[0-9]+$' THEN trim(r->>'importe')::numeric ELSE 0 END>0) AS eligible
           FROM jsonb_array_elements(s.payload->'rows') r
         ) n WHERE s.event<>'NOT_OBSERVED'
       ), deltas AS (
@@ -473,7 +443,9 @@ else await main().catch(err=>{
         sum(coalesce(x.paid,0)) OVER(ORDER BY d.source_date)::int AS paid
       FROM dates d LEFT JOIN deltas x ON x.day=d.source_date ORDER BY d.source_date
     `,[run.run_hash]);
+    stage='nv_paid_validate';
     validatePaidSnapshot(rows,run.manifest.source_days);
+    stage='nv_paid_create_table';
     await client.query(`CREATE TABLE IF NOT EXISTS public.nv_paid_daily_snapshot_v01 (
       run_hash text PRIMARY KEY REFERENCES public.nv_history_runs_v01(run_hash),
       payload jsonb NOT NULL,published_at timestamptz NOT NULL DEFAULT now()
@@ -482,6 +454,7 @@ else await main().catch(err=>{
       temporal_semantics:'SOURCE_FILENAME_DATE_NOT_VERIFIED_AVAILABLE_AT',
       scope:'ARCHIVED_BRANDS_VALIDATED_UNAMBIGUOUS_OWN_STORE_ALIASES',
       rule_version:1,observations:rows.map(({date,paid})=>({date,value:paid}))};
+    stage='nv_paid_insert';
     await client.query(`INSERT INTO public.nv_paid_daily_snapshot_v01(run_hash,payload) VALUES($1,$2::jsonb)
       ON CONFLICT(run_hash) DO UPDATE SET payload=excluded.payload,published_at=now()`,[run.run_hash,JSON.stringify(payload)]);
     await client.query('COMMIT');
@@ -517,7 +490,7 @@ if(process.argv[2]==='--self-test')selfTest();
 else await main().catch(err=>{
   // Allow only safe machine codes, never arbitrary error messages, tokens or cell values.
   const rawCode=err?.code??err?.details?.errorCode;
-  const code=typeof rawCode==='string'&&/^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(rawCode)?rawCode:null;
+  const code=typeof rawCode==='string'&&/^(?:[A-Za-z][A-Za-z0-9_]{0,79}|[0-9A-Z]{5})$/.test(rawCode)?rawCode:null;
   const status=Number.isInteger(err?.statusCode)?err.statusCode:null;
   console.error(JSON.stringify({status:'NV_RECONSTRUCTION_FAILED',stage,source_date:activeDate,http_status:status,error_code:code}));
   process.exitCode=1;
