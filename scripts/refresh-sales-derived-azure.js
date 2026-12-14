@@ -188,6 +188,18 @@ export async function planCanonicalScope(client, { masterSignature, codeSignatur
   }
   return { affectedVins: [...changed].sort(), reason: mastersChanged ? 'VERIFIED_PRODUCT_ALIAS_DELTA' : 'VERIFIED_RAW_DELTA' };
 }
+// Finalize previously published months that never reached their closing cutoff.
+// Do not rebuild already closed periods or invent missing historical coverage.
+export async function incompleteClosedSellinPeriods(client, currentMonth) {
+  return sql(client, `SELECT period,
+    (to_date(period||'-01','YYYY-MM-DD') + interval '1 month - 1 day')::date::text AS cutoff
+    FROM public.dealer_monthly_model_sellin_snapshots
+    WHERE period < $1 AND period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'
+    GROUP BY period
+    HAVING min(cutoff_date) < (to_date(period||'-01','YYYY-MM-DD') + interval '1 month - 1 day')::date
+    ORDER BY period`, [currentMonth]);
+}
+
 export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
   if (!Array.isArray(sourceDates) || !sourceDates.length ||
       sourceDates.some(d => !validDate(d)) || new Set(sourceDates).size !== sourceDates.length) {
@@ -299,10 +311,17 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
     await runStage(client, cutoff, 'dealer_inventory_daily_snapshots', inventorySignature,
       () => publishDealerInventorySnapshot(cutoff, (text, values) => sql(client, text, values)));
     const month = cutoff.slice(0, 7);
-    const sellinSignature = await fingerprint(client, ['ventas_raw','vehiculo_canonico',
-      'dealers_master','dealer_groups','producto_aliases_v01']);
-    await runStage(client, cutoff, 'dealer_monthly_model_sellin_snapshots', sellinSignature,
-      () => publishCurrentDealerSellin(month, cutoff, pool, client));
+    const incompleteSellin = await incompleteClosedSellinPeriods(client, month);
+    const sellinSignature = createHash('sha256')
+      .update(await fingerprint(client, ['ventas_raw','vehiculo_canonico',
+        'dealers_master','dealer_groups','producto_aliases_v01']))
+      .update(JSON.stringify(incompleteSellin)).update('sellin-close-v1').digest('hex');
+    await runStage(client, cutoff, 'dealer_monthly_model_sellin_snapshots', sellinSignature, async () => {
+      const repaired = [];
+      for (const {period, cutoff: end} of incompleteSellin)
+        repaired.push(await publishCurrentDealerSellin(period, end, pool, client));
+      return {...await publishCurrentDealerSellin(month, cutoff, pool, client), repaired};
+    });
     // The existing publisher already performs certified P1 reconciliation, per-bundle
     // signatures, selective rebuild and atomic publication. Never duplicate its formulas.
     const optionalFinance = (await sql(client, `SELECT to_regclass('public.finanzas_ventas') AS t`))[0].t
