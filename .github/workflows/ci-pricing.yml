@@ -1,0 +1,33 @@
+name: CI precios Azure Platform
+on:
+  push:
+    paths:
+      - 'scripts/refresh-pricing-blob-azure.js'
+      - 'scripts/update-pricing-azure.js'
+      - 'scripts/canonicalize-pricing-azure.js'
+      - 'scripts/pricing/**'
+      - 'Dockerfile.pricing'
+      - 'test/pricing-visible-sheets.test.mjs'
+      - '.github/workflows/ci-pricing.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Sintaxis y prueba de hojas visibles sin Azure
+        run: |
+          node --check scripts/refresh-pricing-blob-azure.js
+          node --check scripts/update-pricing-azure.js
+          node --check scripts/canonicalize-pricing-azure.js
+          node --check scripts/pricing/import-lista-precios-azure.js
+          node --test test/pricing-visible-sheets.test.mjs
+      - name: Build local de imagen sin push ni ejecución
+        run: docker build -f Dockerfile.pricing -t pricing-ci .
