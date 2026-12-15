@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {createContainer} from '../src/loaders/sales/source-io.js';
 import {getAzurePool,closeAzurePool} from '../lib/azure-postgres.js';
 import {parsePriceWorkbook} from './pricing/price-list.js';
-import {normalizePriceRecord} from './pricing/price-normalizer.js';
+import {normalizePriceRecord,parseVigencia} from './pricing/price-normalizer.js';
 import {auditNormalizedRecords} from './pricing/import-lista-precios-azure.js';
 
 import {PRICE_FIELDS,comparePriceHistory} from './pricing/price-source-diff.js';
@@ -34,6 +34,10 @@ try {
  await lock.query('CREATE TABLE IF NOT EXISTS pricing_blob_import_v01 ('+
    'blob_name text PRIMARY KEY,sha256 text NOT NULL,etag text NOT NULL,'+
    'imported_at timestamptz NOT NULL DEFAULT now())');
+ await lock.query('CREATE TABLE IF NOT EXISTS pricing_blob_baseline_v01 (singleton boolean PRIMARY KEY CHECK(singleton), cutoff date NOT NULL)');
+ await lock.query("INSERT INTO pricing_blob_baseline_v01(singleton,cutoff) SELECT true,COALESCE(MAX(vigencia_desde),'-infinity'::date) FROM public.price_history ON CONFLICT(singleton) DO NOTHING");
+ const baseline=(await lock.query("SELECT cutoff::text FROM pricing_blob_baseline_v01")).rows[0].cutoff;
+ console.log(JSON.stringify({stage:'PRICING_BASELINE',cutoff:baseline}));
  const known=new Map((await lock.query('SELECT * FROM pricing_blob_import_v01')).rows.map(r=>[r.blob_name,r]));
  const container=createContainer(),pending=[],unchanged=[];
  let canonicalizationRequired=false;
@@ -49,6 +53,11 @@ try {
    if(known.get(blob.name)?.sha256===sha256){unchanged.push(file);continue;}
    const records=parsePriceWorkbook(buffer,filename).records
      .filter(r=>String(r.source_sheet||'').trim().toUpperCase()!=='FOTON');
+   const declared=records.map(r=>parseVigencia(r.vigencia)).filter(Boolean).sort();
+   if(!known.has(blob.name) && declared.length && baseline!=='-infinity' && declared.at(-1)<=baseline){
+     console.log(JSON.stringify({stage:'PRICING_BEFORE_BASELINE',file:filename,latest:declared.at(-1)}));
+     continue;
+   }
    const normalized=records.map(normalizePriceRecord).filter(Boolean);
    const audit=auditNormalizedRecords(records,normalized);
    if(!normalized.length || audit.blockingRejectedRows)
