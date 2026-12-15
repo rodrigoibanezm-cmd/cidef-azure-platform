@@ -69,12 +69,27 @@ test('RVM authority, stale preliminary removal, historical safety, SELL_OUT and 
     await execute('CREATE TABLE public.producto_aliases_v01 (contexto_marca_raw text,valor_normalizado text,modelo_id bigint,fuente text,nivel text,estado text,valor_raw text)');
     await execute("INSERT INTO public.producto_aliases_v01 VALUES ('FOTON','FOTON G7',1,'rvm_raw','MODELO','RESUELTO','FOTON G7'),('FOTON','G7 TEST',1,'ventas_raw','MODELO','RESUELTO','G7 TEST')");
     await execute("UPDATE public.vehiculo_canonico SET modelo_raw='G7 TEST' WHERE vin='F'");
+    // Exercise migration of the existing table without changing its primary key.
+    await execute(`CREATE TABLE public.rvm_monthly_market_snapshots (
+      period text NOT NULL,region text NOT NULL,segment text NOT NULL,
+      units bigint NOT NULL,data_status text NOT NULL,snapshot_date date,
+      refreshed_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(period,region,segment))`);
     const publication=await refreshDealerSellout(execute);
     assert.deepEqual(await execute(`SELECT period,segment,sum(units)::int AS units
       FROM public.rvm_monthly_market_snapshots GROUP BY 1,2 ORDER BY 1,2`),[
       {period:'2026-10',segment:'CAMIONETA',units:5},
       {period:'2026-10',segment:'SUV',units:4},
       {period:'2026-11',segment:'CAMIONETA',units:3}]);
+    assert.deepEqual(await execute(`SELECT p.brand,p.model,sum(p.units)::int AS units
+      FROM public.rvm_monthly_market_snapshots s
+      CROSS JOIN LATERAL jsonb_to_recordset(s.brand_models) AS p(brand text,model text,units bigint)
+      WHERE s.period='2026-10' AND s.region='VALPARAÍSO' AND s.segment='CAMIONETA'
+      GROUP BY 1,2 ORDER BY 1,2`),[
+      {brand:'FOTON',model:'FOTON G7',units:2},{brand:'OTHER',model:'PICKUP',units:3}]);
+    const marketAudit=await execute(`SELECT count(*)::int AS mismatches
+      FROM public.rvm_monthly_market_snapshots s
+      WHERE s.units IS DISTINCT FROM (SELECT sum(p.units) FROM jsonb_to_recordset(s.brand_models) AS p(units bigint))`);
+    assert.equal(marketAudit[0].mismatches,0);
     assert.deepEqual(await execute("SELECT segment,sum(vin_count)::int AS units FROM public.dealer_monthly_product_sellout_snapshots GROUP BY 1 ORDER BY segment NULLS LAST"),[
       {segment:'CAMIONETA',units:6}]);
     assert.equal(publication.region_reconciliation_mismatches,0);
@@ -88,6 +103,8 @@ test('RVM authority, stale preliminary removal, historical safety, SELL_OUT and 
       {period:'2026-10',vin_count:2},{period:'2026-11',vin_count:2}]);
     assert.deepEqual(await execute("SELECT version_id::int AS version_id,sum(vin_count)::int AS n FROM public.dealer_monthly_product_sellout_snapshots GROUP BY 1 ORDER BY 1"),[
       {version_id:0,n:1},{version_id:1,n:3},{version_id:2,n:2}]);
+    const marketBefore=await execute('SELECT period,region,segment,brand_models FROM public.rvm_monthly_market_snapshots ORDER BY 1,2,3');
     assert.equal((await refreshDealerSellout(execute)).product_reconciliation_mismatches,0);
+    assert.deepEqual(await execute('SELECT period,region,segment,brand_models FROM public.rvm_monthly_market_snapshots ORDER BY 1,2,3'),marketBefore);
   } finally { await client.query('ROLLBACK'); await client.end(); }
 });
