@@ -200,7 +200,27 @@ async function persistCanonical(items) {
          source_file, source_sheet, source_row, raw_payload
        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb)
        ON CONFLICT (price_version_id, vigencia_desde, source_file, source_sheet, source_row)
-       DO NOTHING RETURNING price_history_id`,
+       DO UPDATE SET
+         precio_neto=EXCLUDED.precio_neto, precio_lista=EXCLUDED.precio_lista,
+         precio_con_iva=EXCLUDED.precio_con_iva, bono_cidef=EXCLUDED.bono_cidef,
+         bono_forum=EXCLUDED.bono_forum, bono_mes=EXCLUDED.bono_mes,
+         precio_efectivo_pre_mes_sin_iva=EXCLUDED.precio_efectivo_pre_mes_sin_iva,
+         precio_efectivo_pre_mes_con_iva=EXCLUDED.precio_efectivo_pre_mes_con_iva,
+         precio_efectivo_final_sin_iva=EXCLUDED.precio_efectivo_final_sin_iva,
+         precio_efectivo_final_con_iva=EXCLUDED.precio_efectivo_final_con_iva,
+         raw_payload=EXCLUDED.raw_payload
+       WHERE (price_history.precio_neto,price_history.precio_lista,price_history.precio_con_iva,
+              price_history.bono_cidef,price_history.bono_forum,price_history.bono_mes,
+              price_history.precio_efectivo_pre_mes_sin_iva,price_history.precio_efectivo_pre_mes_con_iva,
+              price_history.precio_efectivo_final_sin_iva,price_history.precio_efectivo_final_con_iva,
+              price_history.raw_payload)
+         IS DISTINCT FROM
+             (EXCLUDED.precio_neto,EXCLUDED.precio_lista,EXCLUDED.precio_con_iva,
+              EXCLUDED.bono_cidef,EXCLUDED.bono_forum,EXCLUDED.bono_mes,
+              EXCLUDED.precio_efectivo_pre_mes_sin_iva,EXCLUDED.precio_efectivo_pre_mes_con_iva,
+              EXCLUDED.precio_efectivo_final_sin_iva,EXCLUDED.precio_efectivo_final_con_iva,
+              EXCLUDED.raw_payload)
+       RETURNING price_history_id`,
       [priceVersionId, item.vigencia_desde, item.precio_neto, item.precio_lista, item.precio_con_iva,
        item.bono_cidef, item.bono_forum, item.bono_mes,
        item.precio_efectivo_pre_mes_sin_iva, item.precio_efectivo_pre_mes_con_iva,
