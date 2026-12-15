@@ -17,7 +17,7 @@ function jsonValue(value) {
 export function workbookToSheetJson(buffer, sourceFile) {
   const workbook = XLSX.read(buffer, { type: 'buffer', raw: true, cellDates: false });
 
-  return workbook.SheetNames.map((sheetName) => {
+  return workbook.SheetNames.filter((_, index) => !workbook.Workbook?.Sheets?.[index]?.Hidden).map((sheetName) => {
     const matrix = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], {
       header: 1,
       defval: null,
