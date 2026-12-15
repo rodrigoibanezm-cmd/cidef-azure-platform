@@ -60,6 +60,7 @@ try {
    'imported_at timestamptz NOT NULL DEFAULT now())');
  const known=new Map((await lock.query('SELECT * FROM pricing_blob_import_v01')).rows.map(r=>[r.blob_name,r]));
  const container=createContainer(),pending=[],unchanged=[];
+ let canonicalizationRequired=false;
  for await(const blob of container.listBlobsFlat({prefix:'precios/'})) {
    if(!/^precios\/[^/]+\.xlsb$/i.test(blob.name))continue;
    const etag=blob.properties.etag;
@@ -82,6 +83,7 @@ try {
    const previous=await sourceHistory(filename), comparison=compare(normalized,previous,{strict:false});
    if(comparison.matched===comparison.expected && !comparison.obsolete.length && !comparison.changed) {
      unchanged.push(file);
+     canonicalizationRequired=true;
      console.log(JSON.stringify({stage:'PRICING_ALREADY_IMPORTED',file:filename,rows:comparison.matched}));
      continue;
    }
@@ -102,7 +104,8 @@ try {
    console.log(JSON.stringify({stage:'PRICING_IMPORTED',file:file.filename,
      vigencia_desde:file.firstDate,vigencia_hasta:file.lastDate,rows:diff.expected,retired:diff.obsolete.length}));
  }
- if(pending.length)await execute('scripts/canonicalize-pricing-azure.js');
+ if(pending.length || canonicalizationRequired)
+   await execute('scripts/canonicalize-pricing-azure.js');
  for(const file of [...unchanged,...pending]){
    const properties=await container.getBlobClient(file.blobName).getProperties();
    if(properties.etag!==file.etag)throw Error('PRICING_SOURCE_CHANGED_DURING_RUN '+file.filename);
@@ -111,7 +114,8 @@ try {
   'INSERT INTO pricing_blob_import_v01(blob_name,sha256,etag) VALUES($1,$2,$3) '+
   'ON CONFLICT(blob_name) DO UPDATE SET sha256=EXCLUDED.sha256,etag=EXCLUDED.etag,imported_at=now()',
   [file.blobName,file.sha256,file.etag]);
- console.log(JSON.stringify({stage:'PRICING_COMPLETE',files:pending.length,recognized:unchanged.length}));
+ console.log(JSON.stringify({stage:'PRICING_COMPLETE',files:pending.length,recognized:unchanged.length,
+   canonicalized:pending.length>0 || canonicalizationRequired}));
 } finally {
  await lock.query("SELECT pg_advisory_unlock(hashtext('pricing_blob_refresh'))").catch(()=>{});
  lock.release();
