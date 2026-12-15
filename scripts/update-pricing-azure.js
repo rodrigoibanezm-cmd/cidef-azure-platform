@@ -19,7 +19,8 @@ if (audit.blockingRejectedRows > 0) {
 const vigencias = [...new Set(normalized.map((row) => row.vigencia_desde).filter(Boolean))].sort();
 const expectedDate = vigencias.at(-1);
 if (!expectedDate) throw new Error(`No normalized pricing rows with declared vigencia in ${sourceFile}`);
-const current = normalized.filter((row) => row.vigencia_desde === expectedDate);
+const batchMode = process.argv.includes('--defer-canonicalization');
+const current = batchMode ? normalized : normalized.filter((row) => row.vigencia_desde === expectedDate);
 
 const pool = getAzurePool();
 const priorPricingResult = await pool.query(
@@ -28,7 +29,7 @@ const priorPricingResult = await pool.query(
   [sourceFile, expectedDate],
 );
 const pricingPresentBefore = priorPricingResult.rows[0];
-const importResult = await importPrices({ workbook_files: [{ name: sourceFile, path: inputPath }] });
+const importResult = await importPrices({ workbook_files: [{ name: sourceFile, path: inputPath }], include_historical: batchMode });
 const afterPricingResult = await pool.query(
   `SELECT COUNT(*)::int AS history_rows, COUNT(DISTINCT price_version_id)::int AS versions
    FROM price_history WHERE source_file=$1 AND vigencia_desde=$2::date`,
@@ -242,7 +243,7 @@ console.log(JSON.stringify({
 },null,2));
 
 let canonicalizer;
-try {
+if (!batchMode) try {
   const targetTables = (await pool.query(
     `SELECT to_regclass('public.price_episode_vin_v01') AS vin_table,
             to_regclass('public.price_episode_canonico_v01') AS episode_table`,
@@ -264,4 +265,5 @@ try {
 } finally {
   await closeAzurePool();
 }
-console.log(JSON.stringify({ engine:'Neon-compatible price episode canonicalizer', ...canonicalizer },null,2));
+if (!batchMode) console.log(JSON.stringify({ engine:'Neon-compatible price episode canonicalizer', ...canonicalizer },null,2));
+else await closeAzurePool();
