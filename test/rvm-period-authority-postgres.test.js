@@ -60,7 +60,7 @@ test('RVM authority, stale preliminary removal, historical safety, SELL_OUT and 
       region_propietario=CASE coalesce(vin,n_chasis) WHEN 'B' THEN 'Valparaíso' WHEN 'G' THEN 'VALPARAÍSO' WHEN 'D' THEN 'MAULE' WHEN 'H' THEN 'MAULE' ELSE 'ATACAMA' END`);
     await execute(`CREATE TABLE public.rvm_canonico AS
       SELECT coalesce(vin,n_chasis) AS vin_resuelto,fecha,documento_origen,source_row,data_status,snapshot_date
-      FROM public.rvm_raw WHERE coalesce(vin,n_chasis) IN ('B','D','G','H')`);
+      FROM public.rvm_raw WHERE coalesce(vin,n_chasis) IN ('B','D','H')`);
     await execute("UPDATE public.rvm_raw SET marca='FOTON',modelo_homologado='FOTON G7',descripcion_segmento='CAMIONETA',cantidad=1");
     // Another brand is included in the market, not in the CIDEF numerator.
     await execute(`INSERT INTO public.rvm_raw(fecha,data_status,snapshot_date,region_propietario,marca,modelo_homologado,descripcion_segmento,cantidad)
@@ -93,6 +93,9 @@ test('RVM authority, stale preliminary removal, historical safety, SELL_OUT and 
     assert.deepEqual(await execute("SELECT segment,sum(vin_count)::int AS units FROM public.dealer_monthly_product_sellout_snapshots GROUP BY 1 ORDER BY segment NULLS LAST"),[
       {segment:'CAMIONETA',units:6}]);
     assert.equal(publication.region_reconciliation_mismatches,0);
+    // G is recovered via chassis directly from authoritative RAW, even without a canonical RVM row.
+    // E and F have retained historical dates without source rows; report rather than invent regions.
+    assert.equal(publication.unresolved_regions.reduce((n,r)=>n+r.units,0),2);
     assert.deepEqual(await execute(`SELECT region,sum(units::int)::int AS n
       FROM public.dealer_monthly_product_sellout_snapshots
       CROSS JOIN LATERAL jsonb_each_text(owner_regions) AS r(region,units)
