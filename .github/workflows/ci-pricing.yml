@@ -30,5 +30,6 @@ jobs:
           node --check scripts/pricing/import-lista-precios-azure.js
           node --test test/pricing-visible-sheets.test.mjs test/pricing-source-diff.test.mjs
       - name: Build local de imagen sin push ni ejecución
-        run: docker build -f Dockerfile.pricing -t pricing-ci .
+        run: |
+          docker build -f Dockerfile.pricing -t pricing-ci .
           docker run --rm --entrypoint sh pricing-ci -ec 'test -f scripts/refresh-pricing-blob-azure.js && test -f scripts/update-pricing-azure.js && test -f scripts/canonicalize-pricing-azure.js'
