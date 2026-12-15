@@ -4,6 +4,6 @@ COPY package.json ./
 RUN npm install --omit=dev --ignore-scripts
 COPY lib ./lib
 COPY src/loaders/sales/source-io.js ./src/loaders/sales/source-io.js
-COPY scripts/refresh-pricing-blob-azure.js scripts/update-pricing-azure.js ./scripts/
+COPY scripts/refresh-pricing-blob-azure.js scripts/update-pricing-azure.js scripts/canonicalize-pricing-azure.js ./scripts/
 COPY scripts/pricing ./scripts/pricing
 CMD ["node", "scripts/refresh-pricing-blob-azure.js"]
