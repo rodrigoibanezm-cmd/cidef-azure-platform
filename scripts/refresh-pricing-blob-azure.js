@@ -24,22 +24,25 @@ async function sourceHistory(filename) {
  return rows.map(r=>({...r,vigencia_desde:r.vigencia_desde instanceof Date?
    r.vigencia_desde.toISOString().slice(0,10):String(r.vigencia_desde).slice(0,10)}));
 }
-function compare(expected,actual) {
+function compare(expected,actual,{strict=true}={}) {
  const wanted=new Map();
  for(const row of expected) {
    if(wanted.has(key(row)))throw Error('Duplicate source price row: '+key(row));
    wanted.set(key(row),row);
  }
  const seen=new Set(), obsolete=[];
+ let changed=0;
  for(const row of actual) {
    const id=key(row), want=wanted.get(id);
    if(!want){obsolete.push(row.price_history_id);continue;}
    if(seen.has(id))throw Error('Duplicate saved price row: '+id);
    seen.add(id);
-   for(const f of fields)if(value(row[f])!==value(want[f]))
-     throw Error('Source pricing mismatch '+f+' '+id);
+   for(const f of fields)if(value(row[f])!==value(want[f])) {
+     if(strict)throw Error('Source pricing mismatch '+f+' '+id);
+     changed++;
+   }
  }
- return {matched:seen.size,expected:wanted.size,obsolete};
+ return {matched:seen.size,expected:wanted.size,obsolete,changed};
 }
 async function execute(script,args=[]) {
  await new Promise((resolve,reject)=>{
@@ -76,8 +79,8 @@ try {
    const dates=[...new Set(normalized.map(r=>r.vigencia_desde))].sort();
    if(!dates.length || dates.some(d=>!/^\d{4}-\d{2}-\d{2}$/.test(d)))
      throw Error('Undeclared pricing vigencia: '+filename);
-   const previous=await sourceHistory(filename), comparison=compare(normalized,previous);
-   if(comparison.matched===comparison.expected && !comparison.obsolete.length) {
+   const previous=await sourceHistory(filename), comparison=compare(normalized,previous,{strict:false});
+   if(comparison.matched===comparison.expected && !comparison.obsolete.length && !comparison.changed) {
      unchanged.push(file);
      console.log(JSON.stringify({stage:'PRICING_ALREADY_IMPORTED',file:filename,rows:comparison.matched}));
      continue;
