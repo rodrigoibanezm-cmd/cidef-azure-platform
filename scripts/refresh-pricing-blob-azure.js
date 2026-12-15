@@ -9,40 +9,16 @@ import {parsePriceWorkbook} from './pricing/price-list.js';
 import {normalizePriceRecord} from './pricing/price-normalizer.js';
 import {auditNormalizedRecords} from './pricing/import-lista-precios-azure.js';
 
-const fields=['precio_neto','precio_lista','precio_con_iva','bono_cidef','bono_forum','bono_mes',
-'precio_efectivo_pre_mes_sin_iva','precio_efectivo_pre_mes_con_iva',
-'precio_efectivo_final_sin_iva','precio_efectivo_final_con_iva'];
+import {PRICE_FIELDS,comparePriceHistory} from './pricing/price-source-diff.js';
 const pool=getAzurePool(), lock=await pool.connect();
 const dir=await mkdtemp(path.join(tmpdir(),'pricing-'));
-const key=r=>[r.marca,r.modelo,r.version,r.vigencia_desde,r.source_sheet,Number(r.source_row)].join('|');
-const value=v=>v==null?null:String(v);
 async function sourceHistory(filename) {
  const sql='SELECT h.price_history_id,p.marca,p.modelo,p.version,h.vigencia_desde,h.source_sheet,h.source_row,'+
- fields.map(f=>'h.'+f).join(',')+
+ PRICE_FIELDS.map(f=>'h.'+f).join(',')+
  ' FROM public.price_history h JOIN public.price_versions p USING(price_version_id) WHERE h.source_file=$1';
  const {rows}=await pool.query(sql,[filename]);
  return rows.map(r=>({...r,vigencia_desde:r.vigencia_desde instanceof Date?
    r.vigencia_desde.toISOString().slice(0,10):String(r.vigencia_desde).slice(0,10)}));
-}
-function compare(expected,actual,{strict=true}={}) {
- const wanted=new Map();
- for(const row of expected) {
-   if(wanted.has(key(row)))throw Error('Duplicate source price row: '+key(row));
-   wanted.set(key(row),row);
- }
- const seen=new Set(), obsolete=[];
- let changed=0;
- for(const row of actual) {
-   const id=key(row), want=wanted.get(id);
-   if(!want){obsolete.push(row.price_history_id);continue;}
-   if(seen.has(id))throw Error('Duplicate saved price row: '+id);
-   seen.add(id);
-   for(const f of fields)if(value(row[f])!==value(want[f])) {
-     if(strict)throw Error('Source pricing mismatch '+f+' '+id);
-     changed++;
-   }
- }
- return {matched:seen.size,expected:wanted.size,obsolete,changed};
 }
 async function execute(script,args=[]) {
  await new Promise((resolve,reject)=>{
@@ -80,7 +56,7 @@ try {
    const dates=[...new Set(normalized.map(r=>r.vigencia_desde))].sort();
    if(!dates.length || dates.some(d=>!/^\d{4}-\d{2}-\d{2}$/.test(d)))
      throw Error('Undeclared pricing vigencia: '+filename);
-   const previous=await sourceHistory(filename), comparison=compare(normalized,previous,{strict:false});
+   const previous=await sourceHistory(filename), comparison=comparePriceHistory(normalized,previous,{strict:false});
    if(comparison.matched===comparison.expected && !comparison.obsolete.length && !comparison.changed) {
      unchanged.push(file);
      canonicalizationRequired=true;
@@ -95,7 +71,7 @@ try {
    a.lastDate.localeCompare(b.lastDate)||a.filename.localeCompare(b.filename));
  for(const file of pending) {
    await execute('scripts/update-pricing-azure.js',[file.local,'--defer-canonicalization']);
-   const diff=compare(file.normalized,await sourceHistory(file.filename));
+   const diff=comparePriceHistory(file.normalized,await sourceHistory(file.filename));
    if(diff.matched!==diff.expected)
      throw Error('PRICING_SOURCE_INCOMPLETE '+file.filename+' '+diff.matched+'/'+diff.expected);
    if(diff.obsolete.length)await pool.query(
