@@ -28,6 +28,6 @@ jobs:
           node --check scripts/update-pricing-azure.js
           node --check scripts/canonicalize-pricing-azure.js
           node --check scripts/pricing/import-lista-precios-azure.js
-          node --test test/pricing-visible-sheets.test.mjs
+          node --test test/pricing-visible-sheets.test.mjs test/pricing-source-diff.test.mjs
       - name: Build local de imagen sin push ni ejecución
         run: docker build -f Dockerfile.pricing -t pricing-ci .
