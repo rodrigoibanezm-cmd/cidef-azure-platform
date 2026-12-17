@@ -21,7 +21,17 @@ function normalizeName(value, index) {
 function uniqueColumns(headers) {
   const seen = new Map();
   return headers.map((header, index) => {
-    const base = normalizeName(header, index);
+    const label = String(header ?? '').trim();
+    // Spreadsheet exporters label blank headers "Unnamed: <zero-based index>"
+    // and suffix repeated labels with .1, .2, etc.
+    const unnamed = /^Unnamed:\s*(\d+)$/i.exec(label);
+    const duplicate = /^(.*)\.(\d+)$/.exec(label);
+    const original = duplicate ? normalizeName(duplicate[1], index) : null;
+    const base = unnamed && Number(unnamed[1]) === index
+      ? normalizeName(null, index)
+      : original && Number(duplicate[2]) > 0 && seen.has(original)
+        ? original
+        : normalizeName(header, index);
     const count = seen.get(base) ?? 0;
     seen.set(base, count + 1);
     return count === 0 ? base : `${base}_${count + 1}`;
