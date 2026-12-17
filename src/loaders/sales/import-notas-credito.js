@@ -4,7 +4,6 @@ import { findDailyXlsx, downloadBlobObject, blobSource } from './source-io.js';
 import { appendTableData, queryDb } from './db.js';
 
 const DEFAULT_FILE_PREFIX = 'ventas/NC_DFM_';
-const SHEET_NAME = 'Datos';
 const TABLE_NAME = 'notas_credito_raw';
 
 function normalizeName(value, index) {
@@ -35,8 +34,9 @@ export function snapshotDateFromKey(key) {
   return `${match[1]}-${match[2]}-${match[3]}`;
 }
 
-export function parseCreditNoteSnapshot(buffer, sheetName = SHEET_NAME) {
+export function parseCreditNoteSnapshot(buffer, sheetName) {
   const workbook = XLSX.read(buffer, { type: 'buffer' });
+  sheetName = sheetName ?? workbook.SheetNames[0];
   const sheet = workbook.Sheets[sheetName];
   if (!sheet) throw new Error(`Sheet not found: ${sheetName}`);
 
@@ -70,6 +70,7 @@ export function parseCreditNoteSnapshot(buffer, sheetName = SHEET_NAME) {
   return {
     columns,
     rows,
+    sheetName,
     headerRow: headerIndex + 1,
   };
 }
@@ -104,7 +105,7 @@ export async function run() {
     if (Number(existing[0]?.rows ?? 0) > 0) {
       return {
         source: blobSource(file),
-        sheet: SHEET_NAME,
+        sheet: parsed.sheetName,
         table: TABLE_NAME,
         strategy: 'APPEND_ONLY_SNAPSHOT',
         status: 'ALREADY_LOADED',
@@ -129,7 +130,7 @@ export async function run() {
 
   return {
     source: blobSource(file),
-    sheet: SHEET_NAME,
+    sheet: parsed.sheetName,
     table: TABLE_NAME,
     strategy: 'APPEND_ONLY_SNAPSHOT',
     status: 'LOADED',
