@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BlobServiceClient } from '@azure/storage-blob';
 import { getAzurePool, closeAzurePool } from '../lib/azure-postgres.js';
+import { listScopedForumBlobs } from './download-forum-sftp-azure.js';
 
 const BATCH_SIZE = 150;
 const COMMON = ['NumOperacion','TipoProceso','FechaCotizacion','Distribuidor','Sucursal','Vendedor','Ejecutivo','ModeloVehiculo','VersionVehiculo','ValorVehiculo','Promocion','PlazoCredito','NumContrato','MontoFinanciado','FechaPagare','FechaPrimeraCuota','UltimoVencimientoNoPagado','FormaPago','Rut','NombreCompleto','Comuna','Ciudad','Region','FechaCancelacion','MotivoCancelacion'];
@@ -116,7 +117,9 @@ function requireAzure() {
     && new URL(url).hostname.endsWith('.postgres.database.azure.com'), 'AZURE_DATABASE_URL must point to PostgreSQL Azure');
 }
 
-export async function loadForumDay({ date, container, pool } = {}) {
+export async function loadForumDay({ date, container, pool, objects: discoveredObjects } = {}) {
+  const timings = {};
+  const listingStart = performance.now();
   assert.ok(validDate(date), 'A valid YYYY-MM-DD Forum date is required');
   if (!container) {
     const connection = process.env.AZURE_STORAGE_CONNECTION_STRING;
@@ -125,8 +128,10 @@ export async function loadForumDay({ date, container, pool } = {}) {
     assert.ok(service.url.startsWith('https://') && new URL(service.url).hostname.endsWith('.blob.core.windows.net'), 'Azure Blob HTTPS endpoint is required');
     container = service.getContainerClient(process.env.AZURE_CONTAINER || 'cidef');
   }
-  const objects = [];
-  for await (const blob of container.listBlobsFlat({ prefix: 'Forum/' })) objects.push(blob.name);
+  const objects = discoveredObjects || [];
+  if (!discoveredObjects) {
+    for await (const blob of container.listBlobsFlat({ prefix: 'Forum/' })) objects.push(blob.name);
+  }
   const prefixes = { COTIZACION: 'Cotizacion', PRECURSE: 'Precurse', CURSE: 'Curse' };
   const sources = [];
   for (const [type, prefix] of Object.entries(prefixes)) {
@@ -137,11 +142,15 @@ export async function loadForumDay({ date, container, pool } = {}) {
     assert.ok(properties.etag, `Unversioned ${type} CSV`);
     sources.push({ type, key, blob, etag: properties.etag });
   }
+  timings.blob_list_and_properties_ms = Math.round(performance.now() - listingStart);
+  const downloadStart = performance.now();
   // Parse all three original interfaces before acquiring a database connection.
   for (const source of sources) {
     const buffer = await source.blob.downloadToBuffer(undefined, undefined, { conditions: { ifMatch: source.etag } });
     source.rows = parseCsv(buffer, source.type);
   }
+  timings.blob_download_parse_ms = Math.round(performance.now() - downloadStart);
+  const loadStart = performance.now();
   if (!pool) { requireAzure(); pool = getAzurePool(); }
   const client = await pool.connect();
   let inserted = 0, updated = 0;
@@ -150,7 +159,7 @@ export async function loadForumDay({ date, container, pool } = {}) {
     // Also coordinates with writers that do not know this CLI; ordinary reads remain available.
     await client.query('LOCK TABLE public.forum_funnel_raw IN SHARE ROW EXCLUSIVE MODE');
     for (const source of sources) {
-      if (source.rows.length === 0) continue; // No movements; preserve existing database rows.
+      // Empty sources perform no writes, but must also pass readback (never delete existing rows).
       const changes = await insertRows(client, date, source.type, source.key, source.rows);
       inserted += changes.inserted;
       updated += changes.updated;
@@ -164,7 +173,8 @@ export async function loadForumDay({ date, container, pool } = {}) {
       for (const id of expectedIds) assert.ok(actualIds.has(id), 'Missing Forum operation ' + id + ' in ' + source.type);
     }
     await client.query('COMMIT');
-    return { status: 'COMPLETE', mode: 'DAILY_SNAPSHOT', snapshot_date: date, inserted_rows: inserted, updated_rows: updated,
+    timings.db_load_validate_ms = Math.round(performance.now() - loadStart);
+    return { status: 'COMPLETE', mode: 'DAILY_SNAPSHOT', snapshot_date: date, inserted_rows: inserted, updated_rows: updated, timings,
       certification: sources.map(source => ({ source_type: source.type, source_file: source.key,
         source_etag: source.etag, rows: source.rows.length })) };
   } catch (error) {
@@ -229,34 +239,53 @@ export async function loadForumBacklog(fromDate, { container, loadDay = loadForu
   container = BlobServiceClient.fromConnectionString(connection)
     .getContainerClient(process.env.AZURE_CONTAINER || 'cidef');
   }
+  const listStart = performance.now();
   const files = new Map();
   const pattern = /^Forum\/(Cotizacion|Precurse|Curse)_Cidef_(\d{8})\.csv$/;
-  for await (const blob of container.listBlobsFlat({ prefix: 'Forum/' })) {
-    const match = blob.name.match(pattern);
-    if (!match) continue;
-    const date = match[2].replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
-    if (date < fromDate || !validDate(date)) continue;
-    if (!files.has(date)) files.set(date, new Set());
-    files.get(date).add(match[1]);
+  try {
+    for (const name of await listScopedForumBlobs(container, fromDate)) {
+      const match = name.match(pattern);
+      if (!match) continue;
+      const date = match[2].replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+      if (date < fromDate || !validDate(date)) continue;
+      if (!files.has(date)) files.set(date, new Map());
+      files.get(date).set(match[1], name);
+    }
+  } finally {
+    console.log(JSON.stringify({ status: 'FORUM_TIMING', stage: 'backlog_blob_list',
+      duration_ms: Math.round(performance.now() - listStart) }));
   }
   const dates = [...files.keys()].sort();
-  if (!dates.length) return { status: 'NO_NEW_FORUM_SNAPSHOT_FILES', from_date: fromDate, completed_dates: [] };
+  if (!dates.length) throw Object.assign(new Error('No FORUM files at or after ' + fromDate),
+    { code: 'NO_FORUM_FILES', detail: { from_date: fromDate } });
+  const types = ['Cotizacion', 'Precurse', 'Curse'];
+  const incomplete = dates.map(date => ({ date, missing: types.filter(type => !files.get(date).has(type)) }))
+    .filter(item => item.missing.length);
+  if (incomplete.length) throw Object.assign(new Error('Incomplete FORUM files'),
+    { code: 'INCOMPLETE_FORUM_TRIO', detail: { incomplete } });
   const completed = [];
-  // Forum does not generate a snapshot every calendar day (e.g. holidays).
-  // Only dates actually present in Blob are eligible; partial triplets still fail.
+  let inserted = 0, updated = 0;
+  // Missing calendar days are holidays/gaps, never fabricated snapshots.
   for (const date of dates) {
-    if (files.get(date).size !== 3) {
-      throw new Error('Missing or incomplete FORUM files for ' + date + '; last completed: ' + (completed.at(-1) || 'none'));
-    }
     try {
-      const result = await loadDay({ date, container });
+      const result = await loadDay({ date, container, objects: [...files.get(date).values()] });
+      assert.equal(result.status, 'COMPLETE', 'FORUM daily validation missing');
+      assert.equal(result.snapshot_date, date, 'FORUM validation date mismatch');
+      assert.equal(result.certification?.length, 3, 'FORUM daily certification incomplete');
+      assert.ok(Number.isSafeInteger(result.inserted_rows) && result.inserted_rows >= 0 &&
+        Number.isSafeInteger(result.updated_rows) && result.updated_rows >= 0, 'FORUM change counts missing');
+      inserted += result.inserted_rows;
+      updated += result.updated_rows;
       completed.push(date);
       console.log(JSON.stringify(result));
     } catch (error) {
-      throw new Error('FORUM date ' + date + ' failed after ' + completed.length + ' completed: ' + error.message);
+      throw Object.assign(new Error('FORUM date failed'), { code: 'FORUM_LOAD_FAILED',
+        detail: { date, completed_dates: completed, cause_code: error.code || error.name } });
     }
   }
-  return { status: 'FORUM_BACKLOG_COMPLETE', from_date: fromDate, completed_dates: completed };
+  return { status: inserted + updated ? 'FORUM_BACKLOG_COMPLETE' : 'FORUM_NO_CHANGES',
+    from_date: fromDate, completed_dates: completed, inserted_rows: inserted, updated_rows: updated };
+
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -272,7 +301,9 @@ export async function main(argv = process.argv.slice(2)) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().then(result => console.log(JSON.stringify(result))).catch(error => {
-    console.error(JSON.stringify({ status: 'FAILED', code: error.code || error.name }));
+    console.error(JSON.stringify({ status: 'FAILED', stage: 'load', code: error.code || error.name,
+      ...(error.detail ? { detail: error.detail } : {}) }));
     process.exitCode = 1;
   });
 }
+
