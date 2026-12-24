@@ -1,0 +1,27 @@
+name: CI FORUM RAW preflight (isolated)
+on:
+  push:
+    paths:
+      - 'scripts/download-forum-sftp-azure.js'
+      - 'scripts/recover-forum-snapshots-azure.js'
+      - 'test/forum-backlog.test.js'
+      - '.github/workflows/ci-forum-raw-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.5.8
+      - run: |
+          node --check scripts/download-forum-sftp-azure.js
+          node --check scripts/recover-forum-snapshots-azure.js
+          node --test test/forum-backlog.test.js
