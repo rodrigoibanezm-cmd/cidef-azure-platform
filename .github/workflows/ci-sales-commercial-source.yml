@@ -1,0 +1,41 @@
+name: CI SALES commercial source (isolated)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/loaders/sales/commercial-date-adjustments.js'
+      - 'src/loaders/sales/import-estadisticas-venta.js'
+      - 'src/loaders/sales/refresh.js'
+      - 'test/sales-commercial-source*.test.js'
+      - '.github/workflows/ci-sales-commercial-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: sales_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d sales_fixture"
+          --health-interval 2s --health-timeout 5s --health-retries 10
+    env:
+      PG_TEST_DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/sales_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: |
+          node --check src/loaders/sales/commercial-date-adjustments.js
+          node --check src/loaders/sales/import-estadisticas-venta.js
+          node --check src/loaders/sales/refresh.js
+          node --test test/sales-commercial-source.test.js test/sales-commercial-source-parity.test.js test/commercial-date-adjustments.test.mjs test/sales-source-refresh.test.js

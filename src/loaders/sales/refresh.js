@@ -10,6 +10,7 @@ import { run as sales } from './import-estadisticas-venta.js';
 import { run as salesNotes } from './import-notas-venta.js';
 import { run as creditNotes } from './import-notas-credito.js';
 import { queryDb } from './db.js';
+import { readSalesDateAdjustments, salesDateAdjustmentSignature } from './commercial-date-adjustments.js';
 import { createContainer, inspectDay, inspectIntraday, validDate, withSourceContext, SOURCE_PREFIXES } from './source-io.js';
 
 const TABLES = ['vehiculos_raw', 'ventas_raw', 'notas_venta_raw', 'notas_credito_raw'];
@@ -25,14 +26,19 @@ export function normalizeDates(dates) {
   return [...dates].sort();
 }
 
-export function sourceSignature(files) {
-  return createHash('sha256').update(JSON.stringify(files.map(f => [f.Key, f.ETag, f.size]))).digest('hex');
+export function sourceSignature(files, dateAdjustmentSignature) {
+  const source = files.map(f => [f.Key, f.ETag, f.size]);
+  return createHash('sha256').update(JSON.stringify(dateAdjustmentSignature ? [source, dateAdjustmentSignature] : source)).digest('hex');
+}
+
+function loaderDateSignature(loaders) {
+  return loaders[1] === sales ? salesDateAdjustmentSignature(readSalesDateAdjustments()) : undefined;
 }
 
 export async function refreshDay({ client, container, date, loaders = LOADERS,
   refreshCanonical = refreshVehiculoCanonicoV01, runId = randomUUID() }) {
   const files = await inspectDay(container, date);
-  const signature = sourceSignature(files);
+  const signature = sourceSignature(files, loaderDateSignature(loaders));
   const startedAt = Date.now();
   let stage = 'begin_transaction';
   await client.query('BEGIN');
@@ -133,7 +139,7 @@ export async function refreshRawDay({ client, container, date, loaders = LOADERS
   const selected=notesOnly ? {files:await inspectNotes(container,date),sequence:null}
     : intraday?await inspectIntraday(container,date):{files:await inspectDay(container,date),sequence:null};
   const {files,sequence}=selected;
-  const signature = notesOnly ? createHash('sha256').update('NV_BACKFILL:'+sourceSignature(files)).digest('hex') : sourceSignature(files);
+  const signature = notesOnly ? createHash('sha256').update('NV_BACKFILL:'+sourceSignature(files)).digest('hex') : sourceSignature(files, loaderDateSignature(loaders));
   const startedAt = Date.now();
   let stage = 'begin_transaction';
   await client.query('BEGIN');
