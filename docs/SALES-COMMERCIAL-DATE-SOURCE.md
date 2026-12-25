@@ -1,7 +1,7 @@
 # SALES — única autoridad de fecha comercial en la carga
 
 ## Estado (25/12/2026)
-Implementación candidata, pendiente resultado CI y corte autorizado. Ninguna escritura a producción ni cambio en V1/V2, Data Admin, consumidores o MCP RAW. El importador vigente es `src/loaders/sales/import-estadisticas-venta.js`, invocado por `refresh.js`; no el loader histórico. El botón de Data Admin solo orquesta.
+Implementación candidata, CI focalizado y derivadas aprobados; pendiente validación integral y corte autorizado. [Commit comprobado](https://github.com/rodrigoibanezm-cmd/cidef-azure-platform/commit/0878b71645d5f1b164b9ea813c1a6fb8070e1481); [CI SALES 28/28, cero fallos/omitidas](https://github.com/rodrigoibanezm-cmd/cidef-azure-platform/actions/runs/51816366696); [CI derivadas y build local exitosos](https://github.com/rodrigoibanezm-cmd/cidef-azure-platform/actions/runs/51816366687). Ninguna escritura a producción ni cambio en V1/V2, Data Admin, consumidores o MCP RAW. El importador vigente es `src/loaders/sales/import-estadisticas-venta.js`, invocado por `refresh.js`; no el loader histórico. El botón de Data Admin solo orquesta.
 
 ## Evidencia y alcance
 - Antes, el loader listaba 51 VIN históricos y actualizaba **todas** sus facturas por VIN; el motor aplicaba 26 reglas VIN+fecha en noviembre/diciembre. No se añade una tercera interpretación.
