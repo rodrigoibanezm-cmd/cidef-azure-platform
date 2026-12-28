@@ -424,7 +424,9 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 - Configuración privada candidata: 77 reglas conciliadas (51 histórico, 26 noviembre); un mismo VIN tiene otra factura no afectada. `from:null` solo por identidad histórica comprobada sin fecha ERP recuperable. Nueva imagen exige configuración explícita, firma de carga incluye hash y verifica resultados; la transacción revierte ante conflicto. No cargar ni desplegar ni retirar correctores vigentes antes de paridad real y autorización específica.
 - CI aislado `.github/workflows/ci-sales-commercial-source.yml`: XLS real sintético, PostgreSQL efímero, paridad de reconocimiento, recarga y rollback. No confundir con validación productiva.
 
-## SALES RAW espejo independiente — 2026-12-28 (rama aislada)
+## SALES RAW espejo independiente — 2026-12-28 (integrado en main, NO desplegado)
 - Leer [docs/SALES-RAW-MIRROR.md](docs/SALES-RAW-MIRROR.md) antes de utilizar el espejo o recuperar datos históricos de NV.
 - Nuevo ejecutor explícito `scripts/mirror-sales-raw-azure.js`; reutiliza manifiesto y descarga SALES con If-Match, no altera loaders, tablas RAW vigentes, P1 ni consumidores. Esquema privado dedicado; contenido XLSX y filas deduplicados por SHA-256, posiciones/ETags preservados. Sin publicación automática ni fallback a credenciales SALES.
 - Dry-run de manifiesto por defecto; backfill con --apply solo tras autorización de escritura y provisión/verificación de rol privado. No publicar PII, no usar el espejo para reporting comercial. CI aislado `ci-sales-raw-mirror.yml`; no desplegar ni ejecutar contra producción.
+
+- Integración fast-forward en main: commit `13d9b3a79cc0ce102b1e760259291fbb9f0a919f`. CI PostgreSQL 16 aislado aprobado en rama (run `52324912825`, 23/23) y en main (run `52325473816`); ningún workflow de despliegue activado. Pendiente rol privado y backfill autorizado; no hay evidencia productiva.
