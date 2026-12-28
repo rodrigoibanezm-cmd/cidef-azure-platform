@@ -1,0 +1,41 @@
+name: CI SALES RAW mirror (isolated)
+on:
+  push:
+    paths:
+      - 'src/loaders/sales/raw-mirror.js'
+      - 'src/loaders/sales/source-io.js'
+      - 'scripts/mirror-sales-raw-azure.js'
+      - 'test/sales-raw-mirror.test.js'
+      - '.github/workflows/ci-sales-raw-mirror.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: sales_mirror_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d sales_mirror_fixture"
+          --health-interval 2s --health-timeout 5s --health-retries 10
+    env:
+      PG_TEST_DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/sales_mirror_fixture
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: |
+          node --check src/loaders/sales/raw-mirror.js
+          node --check scripts/mirror-sales-raw-azure.js
+          node --test test/sales-raw-mirror.test.js test/sales-source-refresh.test.js
