@@ -8,7 +8,7 @@ test('derived runner reuses certified publishers without reloading RAW', async (
   const runner = await readFile(new URL('scripts/refresh-sales-derived-azure.js', root), 'utf8');
   assert.doesNotMatch(runner, /runSalesRawRefresh|runSalesRefresh/);
   for (const stage of ['vehiculo_canonico', 'dealer_monthly_sellout_snapshots',
-    'dealer_monthly_model_sellin_snapshots', 'forum_ventas_snapshot_v01']) {
+    'dealer_monthly_model_sellin_snapshots', 'forum_ventas_snapshot_v01', 'nota_venta_canonica_v01']) {
     assert.match(runner, new RegExp('runStage\\(client, cutoff, [\\x27\\x22]' + stage));
   }
   assert.match(runner, /publishCurrentDealerSellin\(month, cutoff, pool, client\)/);

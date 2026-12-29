@@ -20,6 +20,10 @@ on:
       - 'test/sales-derived-orchestration.test.js'
       - 'test/sales-incremental-postgres.test.js'
       - 'test/sales-nv-history-postgres.test.js'
+      - 'lib/canonical/refresh-nota-venta-canonico-v01.js'
+      - 'lib/canonical/nota-venta-canonico-v01.sql'
+      - 'lib/canonical/nv-salesforce-candidates.js'
+      - 'test/nv-canonical-postgres.test.js'
       - 'src/loaders/sales/import-notas-venta.js'
       - 'src/loaders/sales/db.js'
       - 'test/rvm-period-authority-postgres.test.js'
@@ -73,6 +77,15 @@ jobs:
           node --check src/loaders/sales/import-notas-venta.js
           node --check src/loaders/sales/db.js
           node --test test/sales-nv-history-postgres.test.js
+      - name: Canónico NV en PostgreSQL aislado
+        env:
+          PG_TEST_DATABASE_URL: postgresql://fixture:fixture@localhost:5432/fixture
+        run: |
+          psql "$PG_TEST_DATABASE_URL" -c 'CREATE DATABASE nv_canonical_fixture'
+          export PG_TEST_DATABASE_URL="${PG_TEST_DATABASE_URL%/*}/nv_canonical_fixture"
+          node --check lib/canonical/refresh-nota-venta-canonico-v01.js
+          node --check lib/canonical/nv-salesforce-candidates.js
+          node --test test/nv-canonical-postgres.test.js
       - name: Contrato P1 inventario dealers
         run: node --test test/dealer-inventory-p1.test.mjs
       - name: Publicador Salesforce aislado

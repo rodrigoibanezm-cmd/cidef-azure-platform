@@ -15,6 +15,8 @@ import { prepareSalesforceSnapshot, pushSalesforceSnapshot } from './publish-sal
 import { prepareCommercialSnapshots } from './prepare-salesforce-commercial.js';
 import { pushCommercialSnapshots } from './publish-salesforce-commercial.js';
 import { engineSignature } from '../lib/forum-snapshot/incremental.js';
+import { refreshNotaVentaCanonicoV01 } from '../lib/canonical/refresh-nota-venta-canonico-v01.js';
+import { readNvSalesforceCandidates } from '../lib/canonical/nv-salesforce-candidates.js';
 
 const LOCK = 'cidef_ventas_raw_neon_azure_sync';
 const INPUTS = ['vehiculos_raw', 'ventas_raw', 'notas_venta_raw', 'notas_credito_raw',
@@ -68,17 +70,19 @@ async function fingerprint(client, tables) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-async function runStage(client, date, stage, signature, work) {
+async function runStage(client, date, stage, signature, work, { currentOnly=false }={}) {
   const [previous] = await sql(client, `SELECT result FROM public.sales_derived_refresh_stages
-    WHERE source_date=$1::date AND stage=$2 AND input_signature=$3 AND status='COMPLETED'`,
-  [date, stage, signature]);
+    WHERE source_date=$1::date AND stage=$2 AND input_signature=$3 AND status='COMPLETED'
+      AND (NOT $4::boolean OR input_signature=(SELECT input_signature FROM public.sales_derived_refresh_stages
+        WHERE stage=$2 AND status='COMPLETED' ORDER BY completed_at DESC LIMIT 1))`,
+  [date, stage, signature, currentOnly]);
   if (previous) {
     emit({ date, stage, status: 'SKIPPED', reason: 'UNCHANGED_SIGNATURE', signature });
     return { skipped: true, result: previous.result };
   }
   emit({ date, stage, status: 'RUNNING', signature });
   const started = Date.now();
-  await client.query('BEGIN');
+  await client.query(currentOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
   try {
     await sql(client, "SET LOCAL statement_timeout = '600s'");
     const result = await work();
@@ -353,10 +357,26 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
       await runStage(client, cutoff, 'salesforce_commercial_aggregate', global.signature,
         () => pushCommercialSnapshots(global.records));
     }
+    // NV uses the existing lock, stage ledger and authoritative SALES/RVM/Forum dependencies.
+    // Read Salesforce once as a separate, bounded candidate source; do not requery per NV.
+    const nvStarted=Date.now();
+    const sfNv=await readNvSalesforceCandidates(cutoff);
+    emit({date:cutoff,stage:'nv_salesforce_candidates',status:sfNv.status,elapsed_ms:Date.now()-nvStarted});
+    const [history]=await sql(client,`SELECT run_hash FROM public.nv_history_runs_v01
+      WHERE source_to<=$1::date ORDER BY source_to DESC,created_at DESC LIMIT 1`,[cutoff]);
+    const nvSignature=createHash('sha256').update(canonicalSignature).update(rvmCanonicalSignature)
+      .update(forumDataSignature).update(await fingerprint(client,['price_episode_canonico_v01','crm_sales_vin_bridge_v01']))
+      .update(history?.run_hash??'NO_HISTORY').update(sfNv.signature)
+      .update(readFileSync(new URL('../lib/canonical/refresh-nota-venta-canonico-v01.js',import.meta.url)))
+      .update(readFileSync(new URL('../lib/canonical/nota-venta-canonico-v01.sql',import.meta.url)))
+      .update(readFileSync(new URL('../lib/canonical/nv-salesforce-candidates.js',import.meta.url))).digest('hex');
+    await runStage(client, cutoff, 'nota_venta_canonica_v01', nvSignature,
+      () => refreshNotaVentaCanonicoV01({cutoff,execute:(text,values)=>sql(client,text,values),
+        historyRun:history?.run_hash??null,salesforce:sfNv}),{currentOnly:true});
     return { status: 'COMPLETED', source_dates: ordered, current_state_date: cutoff,
       stages: ['vehiculos_raw_rvm_sync','vehiculo_canonico','rvm_canonico','dealer_monthly_sellout_snapshots',
         'dealer_inventory_daily_snapshots','dealer_monthly_model_sellin_snapshots','forum_ventas_snapshot_v01',
-        ...(salesforceEnabled ? ['salesforce_sales_snapshot','salesforce_commercial_aggregate'] : [])] };
+        ...(salesforceEnabled ? ['salesforce_sales_snapshot','salesforce_commercial_aggregate'] : []),'nota_venta_canonica_v01'] };
   } finally {
     try { if (locked) await sql(client, 'SELECT pg_advisory_unlock(hashtext($1))', [LOCK]); }
     finally { client.release(); }

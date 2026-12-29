@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { refreshNotaVentaCanonicoV01 } from '../lib/canonical/refresh-nota-venta-canonico-v01.js';
+import { readNvSalesforceCandidates } from '../lib/canonical/nv-salesforce-candidates.js';
+
+const cutoff='2026-12-29';
+const serial=(date)=>String((Date.parse(date)-Date.parse('1899-12-30'))/86400000);
+const creation=serial('2026-12-20')+'.5', old=serial('2023-12-20')+'.5';
+const sf={status:'COMPLETE_VISIBLE_LEADS',from:'2026-09-30',rows:[
+ {id:'00Q000000000001AAA',opportunity_id:'006000000000001AAA',rut:'12.345.678-5',name:'CLIENT A',company:null,
+ created_at:'2026-12-20T15:00:00.000Z',origin:'Web',lead_status:'Converted'}]};
+const missing={status:'SF_CREDENTIALS_UNAVAILABLE',from:'2026-09-30',rows:[]};
+const a='LVAV2JVB4TE322929',b='LVAV2JVB4TE322930';
+const fields='nota_de_venta fecha_creacion_nv nro_operacion chasis cliente razon_social desc_sucursal_vta vendedor desc_mae_marca modelo modelo_comercial esta_autorizado esta_pendiente_entrega factura numero_recibo importe precio_vta_pesos_con_iva entidad_financiera etapa'.split(' ');
+
+test('canonical NV separates reused numbers, dedupes receipts and does not certify external candidates',async t=>{
+ if(!process.env.PG_TEST_DATABASE_URL)return t.skip('Isolated PostgreSQL required');
+ const client=new pg.Client({connectionString:process.env.PG_TEST_DATABASE_URL});
+ await client.connect();
+ const exec=async(sql,params=[])=> (await client.query(sql,params)).rows;
+ const insert=async(overrides={})=>{
+   const row={nota_de_venta:'100',fecha_creacion_nv:creation,nro_operacion:'O1',chasis:a,cliente:'12345678',razon_social:'CLIENT A',
+     desc_sucursal_vta:'STORE A',vendedor:'SELLER A',desc_mae_marca:'FOTON',modelo:'G7',modelo_comercial:'G7 V',
+     esta_autorizado:'TRUE',esta_pendiente_entrega:'TRUE',factura:'FVE - X-1-1234',numero_recibo:'555',importe:'100000',
+     precio_vta_pesos_con_iva:'15000000',entidad_financiera:'FORUM',etapa:'PATIO',...overrides};
+   await exec(`INSERT INTO public.notas_venta_raw VALUES (${fields.map((_,i)=>'$'+(i+1)).join(',')})`,fields.map(k=>row[k]));
+ };
+ try{
+  await exec('BEGIN');
+  await exec(`CREATE TABLE public.notas_venta_raw (${fields.map(x=>x+' text').join(',')});
+  CREATE TABLE public.sucursal_aliases(fuente text,valor_raw text,sucursal_id bigint,validated boolean);
+  CREATE TABLE public.persona_aliases(valor_raw text,persona_id bigint,validated boolean);
+  CREATE TABLE public.producto_aliases_v01(fuente text,nivel text,estado text,contexto_marca_raw text,valor_raw text,version_id bigint);
+  CREATE TABLE public.ventas_raw(nro_vin_chasis text,nro_operacion text,factura text,nro_factura text);
+  CREATE TABLE public.vehiculo_canonico(vin text PRIMARY KEY,producto_conflicto boolean,version_id bigint,vendido boolean,
+    numero_factura text,bodega_fuente text,etapa text,fecha_eta timestamp,color_raw text,fecha_inscripcion_rvm date,
+    fecha_venta_reconocida timestamp,fecha_factura timestamp);
+  CREATE TABLE public.price_episode_canonico_v01(price_episode_id bigint,commercial_condition_id bigint,version_id bigint,
+    vigencia_desde date,vigencia_hasta date,precio_lista numeric,precio_con_iva numeric,precio_efectivo_final_con_iva numeric,source_status text);
+  CREATE TABLE public.forum_funnel_raw(snapshot_date date,numero_operacion bigint,source_type text,tipo_proceso text,
+    fecha_cotizacion timestamp,fecha_precurse timestamp,fecha_curse timestamp,monto_financiado bigint,rut text,nombre_completo text,
+    sucursal text,modelo_vehiculo text,version_vehiculo text);
+  CREATE TABLE public.crm_sales_vin_bridge_v01(crm_id text,match_rule text,vin text,nro_operacion text,nro_factura text,status text);
+  CREATE TABLE public.notas_credito_raw(nfactura text,rut text,numero text,fecha text,anulado text);
+  CREATE TABLE public.nv_history_events_v01(run_hash text,nv text,source_date date,event text,payload jsonb);
+  INSERT INTO public.sucursal_aliases VALUES ('notas_venta_raw','STORE A',1,true),('forum_raw','FORUM STORE',1,true);
+  INSERT INTO public.persona_aliases VALUES ('SELLER A',2,true);
+  INSERT INTO public.producto_aliases_v01 VALUES ('notas_venta_raw','VERSION','RESUELTO','FOTON','G7 V',3);
+  INSERT INTO public.ventas_raw VALUES ('${a}','O1','FVE - X-1-1234','1234');
+  INSERT INTO public.vehiculo_canonico VALUES ('${a}',false,3,true,'1234','PATIO','AA',null,'RED','2026-12-22','2026-12-21','2026-12-21'),
+    ('${b}',false,3,true,'9999','PATIO','AA',null,'WHITE',null,'2026-12-28','2026-12-28');
+  INSERT INTO public.price_episode_canonico_v01 VALUES (1,10,3,'2026-12-01',null,15000000,15000000,14000000,'OK');
+  INSERT INTO public.forum_funnel_raw VALUES ('2026-12-28',1,'PRECURSE','PRE CURSADA','2026-12-20','2026-12-21',null,10000000,'12.345.678-5','CLIENT A','FORUM STORE','G7','G7 V');
+  INSERT INTO public.crm_sales_vin_bridge_v01 VALUES ('legacy123','EXACT','${a}','O1','1234','MATCHED');
+  INSERT INTO public.notas_credito_raw VALUES ('1234','12345678','NC1','2026-12-22','FALSE');`);
+  await insert();await insert(); // exact duplicate receipt row
+  await insert({chasis:b, factura:null}); // same original note, second VIN; sold elsewhere is NOT original invoice
+  await insert({fecha_creacion_nv:old,nro_operacion:'OLD',cliente:'99999999',razon_social:'OLD CLIENT',chasis:null,
+    factura:null,numero_recibo:null,importe:null,esta_autorizado:'FALSE'});
+  await insert({nota_de_venta:'101',chasis:null,factura:null,numero_recibo:'777',importe:'200',esta_autorizado:'FALSE'});
+  await insert({nota_de_venta:'102',chasis:null,factura:null,numero_recibo:'777',importe:'200',esta_autorizado:'FALSE'});
+  await exec(`INSERT INTO public.nv_history_events_v01 VALUES ('ref','100','2026-12-21','STATE_CHANGED',$1::jsonb)`,
+    [JSON.stringify({rows:[{fecha_creacion_nv:creation,esta_autorizado:'TRUE',numero_recibo:'555',importe:'100000'}]})]);
+  await exec('COMMIT');
+  const refresh=async(salesforce)=>{await exec('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    try {const out=await refreshNotaVentaCanonicoV01({cutoff,execute:exec,salesforce,historyRun:'ref'});await exec('COMMIT');return out;}
+    catch(e){await exec('ROLLBACK');throw e;}};
+  const result=await refresh(sf);
+  assert.equal(result.notes,4);assert.equal(result.unique_notes,4);assert.equal(result.partial_abono,2);
+  const rows=await exec("SELECT *,primera_autorizacion_observada::text auth_date FROM public.nota_venta_canonica_v01 ORDER BY nv_id");
+  assert.equal(rows.length,4);const current=rows.find(x=>x.nv_id==='100@'+creation);
+  assert.equal(current.abono_total,'100000');assert.equal(current.vin_count,2);assert.equal(current.recognized_vins,1);
+  assert.equal(current.invoice_status,'PARTIALLY_INVOICED');assert.equal(current.auth_date,'2026-12-21');
+  assert.equal(current.facts.receipt_count,1);assert.equal(current.forum_candidate_count,1);
+  assert.equal(current.salesforce_candidate_count,1);assert.equal(current.facts.salesforce_candidates[0].lead_id,sf.rows[0].id);
+  assert.equal(current.facts.external_link_authority,'CANDIDATE_ONLY');
+  assert.equal(current.facts.price_episodes.length,1);assert.equal(current.facts.legacy_crm_refs[0].legacy_crm_id,'legacy123');
+  assert.equal(current.facts.credit_note_candidates[0].credit_note,'NC1');
+  assert.equal(rows.find(x=>x.nv_id==='100@'+old).salesforce_candidate_count,0);
+  assert.equal(rows.find(x=>x.nota_de_venta==='101').abono_total,null);
+  await exec("DELETE FROM public.notas_venta_raw WHERE nota_de_venta='102'");
+  await refresh(missing);
+  const changed=await exec("SELECT nota_de_venta,observed_in_raw,salesforce_source_status,salesforce_candidate_count FROM public.nota_venta_canonica_v01");
+  assert.equal(changed.find(x=>x.nota_de_venta==='102').observed_in_raw,false);
+  assert.ok(changed.filter(x=>x.observed_in_raw).every(x=>x.salesforce_source_status==='SF_CREDENTIALS_UNAVAILABLE'&&x.salesforce_candidate_count===0));
+  await exec("UPDATE public.notas_venta_raw SET fecha_creacion_nv='bad' WHERE nota_de_venta='101'");
+  await assert.rejects(()=>refresh(missing),/NV_SOURCE_IDENTITY_INVALID/);
+  assert.equal((await exec('SELECT count(*)::int AS n FROM public.nota_venta_canonica_v01 WHERE observed_in_raw'))[0].n,3);
+ }finally{await client.end();}
+});
+test('Salesforce read is bounded, read-only and fail closed on partial pages',async()=>{
+ assert.equal((await readNvSalesforceCandidates(cutoff,{env:{}})).status,'SF_CREDENTIALS_UNAVAILABLE');
+ const env={SF_INSTANCE_URL:'https://fixture.salesforce.com',SF_CLIENT_ID:'fixture',SF_CLIENT_SECRET:'fixture'};
+ let calls=[];
+ const request=async(url,options)=>{
+  calls.push([url,options.method||'GET']);
+  const body=url.includes('oauth2/token')?{access_token:'fixture'}:
+   {done:true,totalSize:1,records:[{Id:sf.rows[0].id,Name:'CLIENT A',RUT__c:'12.345.678-5',
+    ConvertedOpportunityId:sf.rows[0].opportunity_id,CreatedDate:'2026-12-20T15:00:00.000Z'}]};
+  return {ok:true,json:async()=>body};
+ };
+ const out=await readNvSalesforceCandidates(cutoff,{env,request});
+ assert.equal(out.status,'COMPLETE_VISIBLE_LEADS');assert.equal(out.rows.length,1);
+ assert.deepEqual(calls.map(x=>x[1]),['POST','GET']);
+ assert.match(decodeURIComponent(calls[1][0]),/SELECT Id,Name,Company,RUT__c/);
+ const failed=await readNvSalesforceCandidates(cutoff,{env,request:async url=>({ok:true,json:async()=>url.includes('oauth2/token')?{access_token:'fixture'}:{done:true,totalSize:1,records:[]}})});
+ assert.equal(failed.status,'SF_READ_UNAVAILABLE');assert.equal(failed.rows.length,0);
+});
