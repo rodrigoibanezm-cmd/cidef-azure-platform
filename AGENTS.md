@@ -430,3 +430,7 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 - Dry-run de manifiesto por defecto; backfill con --apply solo tras autorización de escritura y provisión/verificación de rol privado. No publicar PII, no usar el espejo para reporting comercial. CI aislado `ci-sales-raw-mirror.yml`; no desplegar ni ejecutar contra producción.
 
 - Integración fast-forward en main: commit `13d9b3a79cc0ce102b1e760259291fbb9f0a919f`. CI PostgreSQL 16 aislado aprobado en rama (run `52324912825`, 23/23) y en main (run `52325473816`); ningún workflow de despliegue activado. Pendiente rol privado y backfill autorizado; no hay evidencia productiva.
+
+
+## P1 SALES disponibilidad intradía — 29/12/2026
+- Rodrigo autorizó corregir el corte de P1: no limitar por reloj a N−1 ni ignorar pares intradía válidos. Fuente de verdad `sales_raw_refresh_runs`: último writer SALES LOADED, excluir notes_only, exigir carga completa base; fuente diaria cubre día anterior, intradía con secuencia positiva cubre su propio día Chile. No aceptar fechas futuras ni afirmar cierre diario por ser un corte intradía. Reportar source_mode, secuencia y momento de carga. Sin cambiar LAST, NC, identidad ni reglas de reconocimiento. Caso real 29/12: par _2 LOADED 14:16 CL, recibo 77/77, P1 antes rechazaba corte 29 y certificaba 274 propias al 28. Validación CI aislada; desplegar únicamente mediante Action manual autorizado y verificar P1 al 29.

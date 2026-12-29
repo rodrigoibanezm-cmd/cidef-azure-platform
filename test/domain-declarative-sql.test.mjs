@@ -248,13 +248,13 @@ test('SELL_OUT coverage counts unresolved dealer or brand once across observatio
   assert.equal((await resolveSelloutObservation(request)).coverage.unresolved_n,0);
 });
 
-test('SALES availability uses full load N-1 rather than transaction dates',async()=>{
+test('SALES availability uses the latest completed SALES load including intraday',async()=>{
   const full=source('lib/data-floor/salesCertifier.js');
   const snippet=full.slice(full.indexOf('async function salesAvailability('),full.indexOf('export async function resolveSalesObservation('));
   const check=new Function('evidenceRequestError',snippet+'\nreturn salesAvailability;')(evidenceRequestError);
   const now=new Date('2026-12-07T13:00:00Z');
-  let load='2026-12-07';
-  const query=async(sql,params)=>sql.includes('sucursales_master')?params[0].filter(id=>id==='8').map(id=>({id})):[{source_date:load}];
+  let load='2026-12-07',latest=load,sequence=null;
+  const query=async(sql,params)=>sql.includes('sucursales_master')?params[0].filter(id=>id==='8').map(id=>({id})):[{source_date:load,commercial_source_date:latest,intraday_sequence:sequence,commercial_loaded_at:'2026-12-07 12:00:00+00'}];
   const month={measure:'VIN_SALES',time:{period:'2026-12'},filters:{store_id:8}};
   const available=await check(month,query,now);
   assert.equal(available.status,'AVAILABLE');
@@ -265,12 +265,22 @@ test('SALES availability uses full load N-1 rather than transaction dates',async
   await assert.rejects(check(daily('2026-12-07'),query,now),e=>e.code==='SALES_NOT_AVAILABLE');
   await assert.rejects(check({...month,time:{period:'2027-01'}},query,now),e=>e.code==='SALES_NOT_AVAILABLE');
   await assert.rejects(check({...month,filters:{store_id:999999}},query,now),e=>e.code==='SALES_INVALID_SCOPE');
-  load='2026-12-05';
+  // Valid pair certifies today's facts, including if zero actual transactions.
+  sequence='2';
+  const intraday=await check(daily('2026-12-07'),query,now);
+  assert.equal(intraday.source_mode,'INTRADAY');assert.equal(intraday.intraday_sequence,2);assert.equal(intraday.observed_through,'2026-12-07');
+  assert.equal((await check(month,query,now)).observed_through,'2026-12-07');
+  await assert.rejects(check(daily('2026-12-08'),query,now),e=>e.code==='SALES_NOT_AVAILABLE');
+  sequence='0';await assert.rejects(check(month,query,now),e=>e.code==='SALES_NOT_AVAILABLE');
+  sequence=null;latest=load='2026-12-05';
   assert.equal((await check(month,query,now)).status,'STALE');
   assert.equal((await check(month,query,now)).observed_through,'2026-12-04');
   await assert.rejects(check(daily('2026-12-06'),query,now),e=>e.code==='SALES_NOT_AVAILABLE');
-  load=null;
-  await assert.rejects(check(month,query,now),e=>e.code==='SALES_NOT_AVAILABLE');
+  // Yesterday's last successful intraday remains available with no next full load.
+  latest=load='2026-12-05';sequence='1';
+  assert.equal((await check(month,query,now)).observed_through,'2026-12-05');
+  assert.equal((await check(month,query,now)).status,'STALE');
+  load=null;await assert.rejects(check(month,query,now),e=>e.code==='SALES_NOT_AVAILABLE');
 });
 
 test('FORUM daily availability rejects future and distinguishes loaded zero, current and stale coverage',async()=>{
