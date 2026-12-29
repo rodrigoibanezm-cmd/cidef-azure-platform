@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { closeAzurePool, getAzurePool } from '../lib/azure-postgres.js';
 import { createMcpServer } from '../lib/mcp/server.js';
+import { interactionAccess, recordInteraction } from '../lib/p3/interaction.js';
 import { observePrecurseSnapshotBundle } from '../lib/data-floor/forum/observations.js';
 import { buildComoVamos } from './como-vamos.js';
 import { runSalesSelectiveProbe } from '../scripts/diagnose-sales-first-cut.mjs';
@@ -93,7 +94,8 @@ const httpServer = http.createServer(async (req, res) => {
     });
   }
 
-  const server = createMcpServer();
+  const interactionKey=interactionAccess(req.headers.authorization);
+  const server = createMcpServer(interactionKey ? {recordP3Interaction:args=>recordInteraction(getAzurePool(),args,interactionKey)} : {});
   server.registerTool('semantic_catalog', {
     title: 'Commercial semantic catalog',
     description: 'Read-only domain-neutral semantic discovery. Returns existing source contracts without running P1 or querying RAW data.',

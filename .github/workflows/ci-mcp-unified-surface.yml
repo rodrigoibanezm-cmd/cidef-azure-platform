@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'lib/mcp/server.js'
+      - 'lib/p3/**'
+      - 'motor-test-azure/server.js'
+      - 'scripts/read-p3-interaction.mjs'
+      - 'test/p3-interaction.test.mjs'
       - 'lib/data-floor/registry.js'
       - 'lib/data-floor/evidenceRequests.js'
       - 'lib/data-floor/sales/contract.js'
@@ -27,6 +31,19 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: p3-ci-only
+          POSTGRES_DB: p3_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,11 +54,19 @@ jobs:
       - name: Syntax and MCP tool-list tests
         run: |
           node --check lib/mcp/server.js
+          node --check lib/p3/interaction.js
+          node --check lib/p3/executionJournal.js
+          node --check motor-test-azure/server.js
+          node --check scripts/read-p3-interaction.mjs
           node --check lib/data-floor/forum/observations.js
           node --check lib/data-floor/selloutCertifier.js
           node --check lib/data-floor/targetsCertifier.js
           node --check lib/data-floor/salesCertifier.js
           node --test test/data-query-entrypoint.test.mjs test/mcp-unified-surface.test.mjs test/evidence-requests.test.mjs test/domain-declarative-sql.test.mjs
+      - name: Private P3 interaction journal (isolated PostgreSQL)
+        env:
+          P3_TEST_DB_URL: postgresql://postgres:p3-ci-only@127.0.0.1:5432/p3_ci
+        run: node --test test/p3-interaction.test.mjs
       - name: Critical runtime dependency vulnerabilities
         run: |
           npm --prefix motor-test-azure install --package-lock-only --ignore-scripts --no-audit --no-fund
