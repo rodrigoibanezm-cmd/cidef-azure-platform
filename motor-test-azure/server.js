@@ -94,7 +94,7 @@ const httpServer = http.createServer(async (req, res) => {
     });
   }
 
-  const interactionKey=interactionAccess(req.headers.authorization);
+  const interactionKey=interactionAccess();
   const server = createMcpServer(interactionKey ? {recordP3Interaction:args=>recordInteraction(getAzurePool(),args,interactionKey)} : {});
   server.registerTool('semantic_catalog', {
     title: 'Commercial semantic catalog',

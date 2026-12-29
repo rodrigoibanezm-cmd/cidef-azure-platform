@@ -6,17 +6,15 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../lib/mcp/server.js';
 import { interactionAccess, keyFromEnv, openInteraction, sealInteraction, recordInteraction } from '../lib/p3/interaction.js';
-const key=randomBytes(32),secret=randomBytes(32).toString('base64');
-const env={P3_INTERACTION_TOKEN:secret,P3_INTERACTION_ENCRYPTION_KEY:key.toString('base64')};
+const key=randomBytes(32);
+const env={P3_INTERACTION_ENCRYPTION_KEY:key.toString('base64')};
 const question='¿Cómo va la sucursal sintética?',answer='**Resultado:** 14 VIN simulados.';
 const run='test-commerce',id=randomUUID();
 
-test('authorization fails closed; no plaintext; authenticated encryption binds identity',()=>{
-  assert.equal(interactionAccess(undefined,env),null);
-  assert.equal(interactionAccess('Bearer wrong',env),null);
-  assert.equal(interactionAccess('Bearer '+secret,{...env,P3_INTERACTION_ENCRYPTION_KEY:'invalid'}),null);
-  assert.equal(interactionAccess('Bearer '+secret,{}),null);
-  assert.deepEqual(interactionAccess('Bearer '+secret,env),key);
+test('capture requires server key; no plaintext; authenticated encryption binds identity',()=>{
+  assert.equal(interactionAccess({}),null);
+  assert.equal(interactionAccess({P3_INTERACTION_ENCRYPTION_KEY:'invalid'}),null);
+  assert.deepEqual(interactionAccess(env),key);
   assert.equal(keyFromEnv('!'+key.toString('base64')),null);
   const sealed=sealInteraction(question,answer,key,id,run);
   assert.ok(!JSON.stringify(sealed).includes(question));
@@ -33,7 +31,7 @@ async function withMcp(record,fn){
   try{await server.connect(serverTransport);await client.connect(clientTransport);return await fn(client);}
   finally{await client.close();await server.close();}
 }
-test('anonymous MCP has no capture tool; trusted MCP exposes only append tool, not data_query action',async()=>{
+test('MCP without server key has no capture tool; open capture is a separate append tool',async()=>{
   await withMcp(null,async client=>{
     assert.ok(!(await client.listTools()).tools.some(t=>t.name==='p3_record_interaction'));
     assert.equal((await client.callTool({name:'p3_record_interaction',arguments:{}})).isError,true);
@@ -50,7 +48,7 @@ test('invalid interaction rejected without connecting to database',async()=>{
 });
 
 const url=process.env.P3_TEST_DB_URL;
-test('isolated PostgreSQL through authenticated MCP: encryption, references, idempotence, conflict and rollback',{skip:!url},async()=>{
+test('isolated PostgreSQL through open MCP: encryption, references, idempotence, one per run and rollback',{skip:!url},async()=>{
   const u=new URL(url);
   assert.equal(u.hostname,'127.0.0.1');assert.equal(u.pathname,'/p3_ci');
   const db=new pg.Pool({connectionString:url,max:3});
@@ -77,11 +75,13 @@ test('isolated PostgreSQL through authenticated MCP: encryption, references, ide
       const b=await call(input);assert.equal(b.structuredContent.status,'ALREADY_RECORDED');
       assert.equal(b.structuredContent.sequence_no,a.structuredContent.sequence_no);
       const conflict=await call({...input,answer:'changed'});
-      assert.equal(conflict.isError,true);assert.equal(conflict.structuredContent.error,'INTERACTION_ID_CONFLICT');
-      const foreign=await call({...input,interaction_id:randomUUID(),evidence_ids:['foreign']});
+      assert.equal(conflict.isError,true);assert.equal(conflict.structuredContent.error,'INTERACTION_RUN_ALREADY_RECORDED');
+      const duplicate=await call({...input,interaction_id:randomUUID()});
+      assert.equal(duplicate.isError,true);assert.equal(duplicate.structuredContent.error,'INTERACTION_RUN_ALREADY_RECORDED');
+      const foreign=await call({...input,run_id:'other',interaction_id:randomUUID(),evidence_ids:['p1-certified']});
       assert.equal(foreign.isError,true);assert.equal(foreign.structuredContent.error,'INTERACTION_REFERENCE_NOT_FOUND');
       const failed=await call({...input,run_id:'missing-run',interaction_id:randomUUID()});
-      assert.equal(failed.isError,true);
+      assert.equal(failed.isError,true);assert.equal(failed.structuredContent.error,'RUN_IDENTITY_VIOLATION');
       assert.equal((await db.query("SELECT count(*)::int n FROM p3_runs WHERE run_id='missing-run'")).rows[0].n,0);
     });
     const {rows}=await db.query("SELECT * FROM p3_events WHERE tool_name='p3_record_interaction'");
@@ -89,6 +89,7 @@ test('isolated PostgreSQL through authenticated MCP: encryption, references, ide
     assert.ok(!JSON.stringify(rows[0]).includes(question));assert.ok(!JSON.stringify(rows[0]).includes(answer));
     assert.deepEqual(openInteraction(rows[0].input_json.sealed,key,id,run),{question,answer});
     assert.equal(rows[0].output_json.authority,'P3_CLIENT_REPORTED');
+    assert.equal(rows[0].output_json.capture_authority,'ANONYMOUS_CLIENT_REPORTED');
     assert.equal(rows[0].output_json.delivery_authority,'CLIENT_DECLARED');
   }finally{await db.end();}
 });

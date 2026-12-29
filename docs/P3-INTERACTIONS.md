@@ -7,21 +7,32 @@ Una pregunta tiene un run_id; el cliente que conoce el texto exacto llama una ve
 
 Referencia validada contra eventos exitosos del mismo run. Las referencias vacías son válidas si se trata de una respuesta sin hechos certificados o una limitación. No se infieren fuentes a partir de todos los intentos. La respuesta no adquiere autoridad P1/P2. Para contar preguntas, consultar eventos floor=P3, tool_name=p3_record_interaction, status=SUCCESS y agrupar por familia. No usar número de llamadas P1/P2 como frecuencia de preguntas. No incorporar a procesos internos que no son una interacción humana.
 
-## Seguridad y almacenamiento
-El MCP actual permite acceso anónimo. **No** se expone texto ni la nueva herramienta a llamadas anónimas. Se conserva la superficie normal; exclusivamente transporte con Authorization: Bearer (credencial privada de integración) y llave de cifrado válida habilita `p3_record_interaction`. Dos secretos distintos, nunca argumentos MCP, código, prompts, logs ni GitHub:
-- P3_INTERACTION_TOKEN: aleatorio, ≥32 caracteres, únicamente cliente institucional autorizado.
-- P3_INTERACTION_ENCRYPTION_KEY: 32 bytes aleatorios codificados en base64; mantener en almacén restringido. No rotar/eliminar sin preservar capacidad de descifrar o plan de migración. No reutilizar el token como llave.
-La ausencia o error de cualquiera mantiene función deshabilitada. No se ha creado ningún secreto ni cambiado Azure. No exponer token de administración a terceros.
+## Seguridad y almacenamiento (decisión actualizada 29/12, 20:58 CL)
 
-Se añade evento append-only P3 a p3_events existente, mismo run_id. Metadata no sensible (familia, estado y refs) consultable en el journal; ciphertext AES-256-GCM con IV aleatorio y AAD vinculado a interacción y run. HMAC de entrada para idempotencia, no hash plano de preguntas predecibles. No se duplica evidencia. El UUID es clave de reintento; mismos campos y UUID devuelven ALREADY_RECORDED, otros campos con mismo UUID fallan. Recordar que un cliente que manda antes de entregar solo registra una versión generada y no puede reescribirla. El registro de una entrega posterior requeriría un evento de confirmación adicional, no implementado. No se crean tablas ni DDL nuevo; usa p3_runs/p3_events inicializadas. Transacción acotada; errores no muestran texto ni detalles de SQL. `run_trace` omite sealed incluso si tiene token; no devuelve pregunta/respuesta. RAW puede ver metadata/ciphertext, no la llave.
+Rodrigo decidió dejar la **escritura abierta** igual que el MCP actual, sin cliente autorizado ni token adicional. Es una declaración de cliente anónimo, no identidad comprobada ni entrega certificada. Exponer p3_record_interaction solo si el servidor tiene P3_INTERACTION_ENCRYPTION_KEY: 32 bytes aleatorios codificados en base64, en secreto de Azure. Nunca pasarlo al cliente, argumentos, prompts o código. No se crea secret en este commit. El servicio sin llave sigue funcionando igual, sin capture. Evita que el texto legible quede en RAW o en run_trace.
 
-Admin con permiso de lectura DB y llave puede recuperar una interacción concreta usando `node scripts/read-p3-interaction.mjs UUID` con P3_READONLY_DATABASE_URL y P3_INTERACTION_ENCRYPTION_KEY definidas de forma segura. No exponer el script como endpoint ni volcar transcripts masivamente. Antes de habilitar producción definir responsables, política de retención y rotación/eliminación, y disponibilidad de credenciales al cliente. Un cliente ChatGPT/MCP anónimo no reportará por sí mismo: requiere integración de autenticación capaz de enviar el header del servicio, validación específica del cliente y mandato explícito de capturar solo texto autorizado. No declarar grabación operativa con CI verde.
+Un run_id existente de P3 (creado por las llamadas ordinarias) es obligatorio; no se crean runs desde el capturador abierto. Bloqueo del root serializa y limita a una interacción por run; UUID estable con contenido idéntico es idempotente, variaciones o segundo registro se rechazan. Una llamada anónima aún puede anticiparse al usuario y registrar texto falsificado si conoce el run_id; por eso los registros declaran capture_authority=ANONYMOUS_CLIENT_REPORTED, no se utilizan como evidencia certificada. No hay límite global de abuso ni autenticación fuerte; si se amplía el uso, revisar protección. No registrar credenciales, datos personales innecesarios ni razonamiento privado. Revisar política de retención antes de activar.
+
+Se añade evento append-only P3 en p3_events existente, sin otra tabla. Metadata familia/estado/refs; ciphertext AES-256-GCM con IV aleatorio y AAD vinculada al run e interacción. HMAC de entrada para idempotencia, no hash plano de preguntas. No duplica payload. run_trace omite sealed aun en llamadas anónimas y no devuelve pregunta/respuesta. RAW puede ver metadata/ciphertext, no la llave. Admin autorizado puede recuperar UUID concreto usando node scripts/read-p3-interaction.mjs UUID con P3_READONLY_DATABASE_URL y P3_INTERACTION_ENCRYPTION_KEY seguros. No crear endpoint público de lectura. No habilitar esta grabación hasta autorización de despliegue/activación. 
 
 ## Validación y siguiente paso
-CI unificado incluye MCP SDK real + PostgreSQL 16 efímero: rechazo anónimo, secret/llave inválidos, round-trip, cifrado/no plaintext, referencias de otro run, reintentos, conflicto y rollback. No usa PostgreSQL productivo. Se debe comprobar, tras autorización, deployment, activación de secretos, captura real del cliente y recuperación autorizada del texto; si el cliente no admite credencial HTTP privada, evaluar integración con la autenticación existente sin debilitar seguridad. La pregunta y respuesta solo se capturan si el cliente las envía.
+CI unificado incluye MCP SDK real + PostgreSQL 16 efímero: captura deshabilitada sin llave válida, round-trip, cifrado/no plaintext, referencias de otro run, reintentos, conflicto y rollback. No usa PostgreSQL productivo. Se debe comprobar, tras autorización, despliegue, configuración de llave de servidor, captura real del cliente mediante MCP abierto y recuperación autorizada del texto. La pregunta y respuesta solo se capturan si el cliente las envía.
 
 
 ## Resultado CI — 29/12/2026
 - [CI 52640779191](https://github.com/rodrigoibanezm-cmd/cidef-azure-platform/actions/runs/52640779191) SUCCESS: 23/23 regresión; 4/4 P3 incluyendo PostgreSQL 16 aislado y MCP SDK real, 0 skip. Auditoría crítica PASS (2 altas y 1 moderada preexistentes reportadas; no afirmar cero vulnerabilidades).
 - [Smoke 52640779206](https://github.com/rodrigoibanezm-cmd/cidef-azure-platform/actions/runs/52640779206) SUCCESS: build Docker, startup y tools/list anónimo sin captura. 
-- Código base 9d21a3c9d189a59c874cf89fe57bf845442f48dd, sin despliegue, credenciales o activación. La prueba de cliente real autorizado y política de retención preceden puesta en marcha. 
+- Código inicialmente probado (política de cliente autorizado, reemplazada por apertura posterior): 9d21a3c9d189a59c874cf89fe57bf845442f48dd, sin despliegue, activación. La prueba de cliente real y política de retención preceden puesta en marcha. 
+
+
+## Modo descubrimiento, lectura transversal
+Se puede analizar metadata de varios runs conjuntamente para priorizar P2. Consultar journal read-only, no convertir P3 en fuente de hechos comerciales:
+
+```sql
+SELECT input_json->>'family' AS family, count(*) AS interactions,
+       count(*) FILTER (WHERE input_json->>'delivery_status'='DELIVERED') AS client_reported_delivered
+FROM p3_events
+WHERE floor='P3' AND tool_name='p3_record_interaction' AND status='SUCCESS'
+GROUP BY 1 ORDER BY interactions DESC;
+```
+Ese recuento distingue interacciones de llamadas a herramientas. Cualquier lista de UUID seleccionada por período/familia se puede recuperar mediante lectura administrativa y llave; no se abren transcripts en el MCP anónimo. Usar varios runs para investigación no permite cruzar evidencia P1/P2 de diferentes runs en un cálculo certificado. Al pasar a producción revisar restricciones de acceso y captura; no diseñar roles futuros ahora.
