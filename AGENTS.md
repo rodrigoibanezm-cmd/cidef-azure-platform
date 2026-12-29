@@ -448,3 +448,5 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 
 ## P3 registro de interacción (29/12/2026)
 - Rodrigo autorizó registrar pregunta original y respuesta visible para conocer demanda por familia. Contrato portable p3.interaction.v1, evento P3 append-only en journal existente, refs del mismo run, UUID idempotente; estado GENERATED/DELIVERED como declaración cliente. No texto en run_trace, no payload duplicado, cifrado AES-256-GCM y HMAC. MCP anónimo no expone la herramienta, solo callback de transporte con P3_INTERACTION_TOKEN y P3_INTERACTION_ENCRYPTION_KEY separados. Ver docs/P3-INTERACTIONS.md. V1 preparado para aplicación vigente; V2 reutilizará contrato con persistencia aislada. CI aislado; no habilitar captura en Azure ni conceder permisos o crear secretos sin autorización, retención definida y prueba del cliente real.
+
+- P3 CI 52640779191 SUCCESS 23/23 regresión + 4/4 privado (0 skip) y smoke Docker 52640779206 SUCCESS. Falta deploy autorizado, credenciales, retención y cliente real. Sin captura operativa.

@@ -19,3 +19,9 @@ Admin con permiso de lectura DB y llave puede recuperar una interacción concret
 
 ## Validación y siguiente paso
 CI unificado incluye MCP SDK real + PostgreSQL 16 efímero: rechazo anónimo, secret/llave inválidos, round-trip, cifrado/no plaintext, referencias de otro run, reintentos, conflicto y rollback. No usa PostgreSQL productivo. Se debe comprobar, tras autorización, deployment, activación de secretos, captura real del cliente y recuperación autorizada del texto; si el cliente no admite credencial HTTP privada, evaluar integración con la autenticación existente sin debilitar seguridad. La pregunta y respuesta solo se capturan si el cliente las envía.
+
+
+## Resultado CI — 29/12/2026
+- [CI 52640779191](https://github.com/rodrigoibanezm-cmd/cidef-azure-platform/actions/runs/52640779191) SUCCESS: 23/23 regresión; 4/4 P3 incluyendo PostgreSQL 16 aislado y MCP SDK real, 0 skip. Auditoría crítica PASS (2 altas y 1 moderada preexistentes reportadas; no afirmar cero vulnerabilidades).
+- [Smoke 52640779206](https://github.com/rodrigoibanezm-cmd/cidef-azure-platform/actions/runs/52640779206) SUCCESS: build Docker, startup y tools/list anónimo sin captura. 
+- Código base 9d21a3c9d189a59c874cf89fe57bf845442f48dd, sin despliegue, credenciales o activación. La prueba de cliente real autorizado y política de retención preceden puesta en marcha. 
