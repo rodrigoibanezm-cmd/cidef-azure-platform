@@ -21,7 +21,7 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
  const exec=async(sql,params=[])=> (await client.query(sql,params)).rows;
  const insert=async(overrides={})=>{
    const row={nota_de_venta:'100',fecha_creacion_nv:creation,nro_operacion:'O1',chasis:a,cliente:'12345678',razon_social:'CLIENT A',
-     desc_sucursal_vta:'STORE A',vendedor:'SELLER A',desc_mae_marca:'FOTON',modelo:'G7',modelo_comercial:'G7 V',
+     desc_sucursal_vta:'STORE A',vendedor:'SELLER A',desc_mae_marca:'FOTON',modelo:'G7 2.0 LITE',modelo_comercial:'G7 V',
      esta_autorizado:'TRUE',esta_pendiente_entrega:'TRUE',factura:'FVE - X-1-1234',numero_recibo:'555',importe:'100000',
      precio_vta_pesos_con_iva:'15000000',entidad_financiera:'FORUM',etapa:'PATIO',...overrides};
    await exec(`INSERT INTO public.notas_venta_raw VALUES (${fields.map((_,i)=>'$'+(i+1)).join(',')})`,fields.map(k=>row[k]));
@@ -31,7 +31,10 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   await exec(`CREATE TABLE public.notas_venta_raw (${fields.map(x=>x+' text').join(',')});
   CREATE TABLE public.sucursal_aliases(fuente text,valor_raw text,sucursal_id bigint,validated boolean);
   CREATE TABLE public.persona_aliases(valor_raw text,persona_id bigint,validated boolean);
-  CREATE TABLE public.producto_aliases_v01(fuente text,nivel text,estado text,contexto_marca_raw text,valor_raw text,version_id bigint);
+  CREATE TABLE public.personas_master(usuario_canonico text,persona_id bigint,validated boolean);
+  CREATE TABLE public.producto_aliases_v01(fuente text,nivel text,estado text,contexto_marca_raw text,valor_raw text,version_id bigint,modelo_id bigint);
+  CREATE TABLE public.versiones_master_v01(version_id bigint,modelo_id bigint);
+  CREATE TABLE public.modelos_master_v01(modelo_id bigint,nombre_canonico text);
   CREATE TABLE public.ventas_raw(nro_vin_chasis text,nro_operacion text,factura text,nro_factura text);
   CREATE TABLE public.vehiculo_canonico(vin text PRIMARY KEY,producto_conflicto boolean,version_id bigint,vendido boolean,
     numero_factura text,bodega_fuente text,etapa text,fecha_eta timestamp,color_raw text,fecha_inscripcion_rvm date,
@@ -45,13 +48,16 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   CREATE TABLE public.notas_credito_raw(nfactura text,rut text,numero text,fecha text,anulado text);
   CREATE TABLE public.nv_history_events_v01(run_hash text,nv text,source_date date,event text,payload jsonb);
   INSERT INTO public.sucursal_aliases VALUES ('notas_venta_raw','STORE A',1,true),('forum_raw','FORUM STORE',1,true);
-  INSERT INTO public.persona_aliases VALUES ('SELLER A',2,true);
-  INSERT INTO public.producto_aliases_v01 VALUES ('notas_venta_raw','VERSION','RESUELTO','FOTON','G7 V',3);
+  INSERT INTO public.persona_aliases VALUES ('SELLER A',999,true);
+  INSERT INTO public.personas_master VALUES ('SELLER A',2,true);
+  INSERT INTO public.producto_aliases_v01 VALUES ('notas_venta_raw','VERSION','RESUELTO','FOTON','G7 V',3,88),('forum_funnel','MODELO','RESUELTO',null,'G7',null,88);
+  INSERT INTO public.versiones_master_v01 VALUES (3,88);
+  INSERT INTO public.modelos_master_v01 VALUES (88,'G7');
   INSERT INTO public.ventas_raw VALUES ('${a}','O1','FVE - X-1-1234','1234');
   INSERT INTO public.vehiculo_canonico VALUES ('${a}',false,3,true,'1234','PATIO','AA',null,'RED','2026-12-22','2026-12-21','2026-12-21'),
     ('${b}',false,3,true,'9999','PATIO','AA',null,'WHITE',null,'2026-12-28','2026-12-28');
   INSERT INTO public.price_episode_canonico_v01 VALUES (1,10,3,'2026-12-01',null,15000000,15000000,14000000,'OK');
-  INSERT INTO public.forum_funnel_raw VALUES ('2026-12-28',1,'PRECURSE','PRE CURSADA','2026-12-20','2026-12-21',null,10000000,'12.345.678-5','CLIENT A','FORUM STORE','G7','G7 V');
+  INSERT INTO public.forum_funnel_raw VALUES ('2026-12-28',1,'PRECURSE','PRE CURSADA','2026-12-20','2026-12-21',null,10000000,'12.345.678-5','CLIENT A','FORUM STORE','G7','FORUM VERSION');
   INSERT INTO public.crm_sales_vin_bridge_v01 VALUES ('legacy123','EXACT','${a}','O1','1234','MATCHED');
   INSERT INTO public.notas_credito_raw VALUES ('1234','12345678','NC1','2026-12-22','FALSE');`);
   await insert();await insert(); // exact duplicate receipt row
@@ -72,7 +78,8 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   assert.equal(rows.length,4);const current=rows.find(x=>x.nv_id==='100@'+creation);
   assert.equal(current.abono_total,'100000');assert.equal(current.vin_count,2);assert.equal(current.recognized_vins,1);
   assert.equal(current.invoice_status,'PARTIALLY_INVOICED');assert.equal(current.auth_date,'2026-12-21');
-  assert.equal(current.facts.receipt_count,1);assert.equal(current.forum_candidate_count,1);
+  assert.equal(current.facts.receipt_count,1);assert.equal(current.forum_candidate_count,1);assert.equal(current.persona_id,'2');
+  assert.equal(current.facts.forum_candidates[0].model_id,88);assert.equal(current.facts.forum_candidates[0].match_rule,'RUT_NAME_STORE_CANONICAL_MODEL_30D');
   assert.equal(current.salesforce_candidate_count,1);assert.equal(current.facts.salesforce_candidates[0].lead_id,sf.rows[0].id);
   assert.equal(current.facts.external_link_authority,'CANDIDATE_ONLY');
   assert.equal(current.facts.price_episodes.length,1);assert.equal(current.facts.legacy_crm_refs[0].legacy_crm_id,'legacy123');
@@ -93,7 +100,7 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   await exec("UPDATE public.notas_venta_raw SET fecha_creacion_nv=$1 WHERE nota_de_venta='101'",[creation]);
   await exec(`INSERT INTO public.notas_venta_raw
     SELECT (200000+i)::text,$1,'OP'||i,'T'||lpad(i::text,16,'0'),(10000000+i)::text,'CUSTOMER '||i,
-      'STORE A','SELLER A','FOTON','G7','G7 V','TRUE','FALSE','FVE - X-1-'||(200000+i),
+      'STORE A','SELLER A','FOTON','G7 2.0 LITE','G7 V','TRUE','FALSE','FVE - X-1-'||(200000+i),
       (7000000+i)::text,'100000','15000000','FORUM','PATIO'
     FROM generate_series(1,48000) i`,[creation]);
   await exec(`INSERT INTO public.notas_venta_raw

@@ -22,9 +22,23 @@ WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
 ), fm AS (
   SELECT upper(btrim(valor_raw)) AS label,min(sucursal_id) AS store_id FROM public.sucursal_aliases
   WHERE fuente='forum_raw' AND validated GROUP BY 1 HAVING count(DISTINCT sucursal_id)=1
-), pm AS (
-  SELECT upper(btrim(valor_raw)) AS label,min(persona_id) AS seller_id FROM public.persona_aliases
+), erp_sellers AS (
+  -- NV.vendedor is an ERP username, not a display name.
+  SELECT upper(btrim(usuario_canonico)) label,CASE WHEN count(DISTINCT persona_id)=1 THEN min(persona_id) END seller_id
+  FROM public.personas_master WHERE validated AND nullif(btrim(usuario_canonico),'') IS NOT NULL
+  GROUP BY 1
+), seller_aliases AS (
+  SELECT upper(btrim(valor_raw)) label,min(persona_id) seller_id FROM public.persona_aliases
   WHERE validated GROUP BY 1 HAVING count(DISTINCT persona_id)=1
+), pm AS (
+  SELECT label,seller_id FROM erp_sellers
+  UNION ALL SELECT a.label,a.seller_id FROM seller_aliases a WHERE NOT EXISTS(SELECT 1 FROM erp_sellers e WHERE e.label=a.label)
+), nv_models AS (
+  -- Reuse exact, resolved aliases across ERP sources at model grain only.
+  SELECT upper(btrim(contexto_marca_raw)) brand,upper(btrim(valor_raw)) label,min(modelo_id) model_id
+  FROM public.producto_aliases_v01
+  WHERE fuente IN ('ventas_raw','vehiculos_raw','notas_venta_raw') AND estado='RESUELTO' AND modelo_id IS NOT NULL
+  GROUP BY 1,2 HAVING count(DISTINCT modelo_id)=1
 ), versions AS (
   SELECT upper(btrim(contexto_marca_raw)) AS brand,upper(btrim(valor_raw)) AS version,min(version_id) AS version_id
   FROM public.producto_aliases_v01 WHERE fuente='notas_venta_raw' AND nivel='VERSION' AND estado='RESUELTO'
@@ -51,6 +65,9 @@ WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
   SELECT DISTINCT n.nv_id,n.vin,n.op,n.invoice,n.agreed_price,n.brand,n.model,n.version,n.stage,
     CASE WHEN c.producto_conflicto OR (c.version_id IS NOT NULL AND vm.version_id IS NOT NULL AND c.version_id<>vm.version_id)
       THEN NULL ELSE coalesce(vm.version_id,c.version_id) END AS version_id,
+    CASE WHEN c.producto_conflicto OR (cv.modelo_id IS NOT NULL AND vmodel.modelo_id IS NOT NULL AND cv.modelo_id<>vmodel.modelo_id)
+      OR (coalesce(cv.modelo_id,vmodel.modelo_id) IS NOT NULL AND nm.model_id IS NOT NULL AND coalesce(cv.modelo_id,vmodel.modelo_id)<>nm.model_id)
+      THEN NULL ELSE coalesce(cv.modelo_id,vmodel.modelo_id,nm.model_id) END AS model_id,
     c.vendido AS canonical_sold,c.version_id AS vehicle_version_id,c.bodega_fuente,c.etapa AS inventory_stage,
     c.fecha_eta,c.color_raw,c.fecha_inscripcion_rvm,
     CASE WHEN s.vin IS NOT NULL AND c.vendido AND c.numero_factura=s.invoice_number
@@ -59,6 +76,9 @@ WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
           AND c.fecha_venta_reconocida::date <= $1::date THEN c.fecha_factura::date END AS vehicle_invoice_date
   FROM n LEFT JOIN public.vehiculo_canonico c ON c.vin=n.vin
   LEFT JOIN versions vm ON vm.brand=n.brand AND vm.version=n.version
+  LEFT JOIN public.versiones_master_v01 cv ON cv.version_id=c.version_id
+  LEFT JOIN public.versiones_master_v01 vmodel ON vmodel.version_id=vm.version_id
+  LEFT JOIN nv_models nm ON nm.brand=n.brand AND nm.label=n.version
   LEFT JOIN s ON s.vin=n.vin AND s.op=n.op AND s.invoice=n.invoice
 ), line_roll AS (
   SELECT nv_id,count(DISTINCT vin) FILTER(WHERE recognized_sale_date IS NOT NULL)::int AS recognized_vins,
@@ -74,14 +94,18 @@ WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
   FROM price_keys p GROUP BY nv_id
 ), forum_latest AS (
   SELECT max(snapshot_date) AS snapshot_date FROM public.forum_funnel_raw WHERE snapshot_date <= $1::date
+), note_models AS (
+  SELECT DISTINCT nv_id,model_id FROM lines WHERE model_id IS NOT NULL
 ), forum_refs AS (
-  -- Hash-join on normalized identity first; all other predicates are residual.
+  -- Hash-join on normalized identity; product equality is certified model identity, not label similarity.
+  -- The external operation remains a candidate even with model corroboration.
   SELECT DISTINCT n.nv_id,f.forum_operation_id,f.snapshot_date,f.source_type,f.tipo_proceso,
-    f.fecha_cotizacion,f.fecha_precurse,f.fecha_curse,f.monto_financiado
+    f.fecha_cotizacion,f.fecha_precurse,f.fecha_curse,f.monto_financiado,
+    m.model_id,'RUT_NAME_STORE_CANONICAL_MODEL_30D'::text AS match_rule
   FROM n JOIN nv_forum_identity f ON n.customer=f.customer AND n.customer_name=f.customer_name
+  JOIN note_models m ON m.nv_id=n.nv_id AND m.model_id=f.model_id
   LEFT JOIN sm ON sm.label=n.store_raw
   WHERE n.customer_name<>'' AND (n.store_raw=f.store_raw OR sm.store_id=f.store_id)
-    AND (n.model=f.model OR n.version=f.version)
     AND f.fecha_cotizacion BETWEEN n.creation_date-30 AND n.creation_date+30
     AND n.creation_date BETWEEN f.fecha_cotizacion-30 AND f.fecha_cotizacion+30
 ), forum_roll AS (
