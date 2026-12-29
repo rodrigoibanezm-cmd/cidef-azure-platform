@@ -1,32 +1,7 @@
 -- One row per NV number + exact source creation serial (not per receipt/VIN).
 -- This SELECT creates a temporary current-state candidate, not P1 certification.
 CREATE TEMP TABLE nv_candidate_v01 ON COMMIT DROP AS
-WITH source AS MATERIALIZED (
-  SELECT
-    btrim(nota_de_venta)::numeric::text AS nv,
-    trim_scale(btrim(fecha_creacion_nv)::numeric) AS creation_serial,
-    date '1899-12-30' + floor(btrim(fecha_creacion_nv)::numeric)::int AS creation_date,
-    nullif(btrim(nro_operacion),'') AS op,
-    nullif(upper(btrim(chasis)),'') AS vin,
-    nullif(btrim(cliente),'') AS customer,
-    upper(btrim(coalesce(razon_social,''))) AS customer_name,
-    nullif(upper(btrim(desc_sucursal_vta)),'') AS store_raw,
-    nullif(upper(btrim(vendedor)),'') AS seller_raw,
-    nullif(upper(btrim(desc_mae_marca)),'') AS brand,
-    nullif(upper(btrim(modelo)),'') AS model,
-    nullif(upper(btrim(modelo_comercial)),'') AS version,
-    CASE upper(btrim(esta_autorizado)) WHEN 'TRUE' THEN true WHEN 'FALSE' THEN false END AS authorized,
-    CASE upper(btrim(esta_pendiente_entrega)) WHEN 'TRUE' THEN true WHEN 'FALSE' THEN false END AS pending_delivery,
-    nullif(btrim(factura),'') AS invoice,
-    nullif(btrim(numero_recibo),'') AS receipt,
-    CASE WHEN btrim(importe)~'^[+-]?[0-9]+(\.[0-9]+)?$' THEN btrim(importe)::numeric END AS amount,
-    CASE WHEN btrim(precio_vta_pesos_con_iva)~'^[0-9]+(\.[0-9]+)?$' THEN btrim(precio_vta_pesos_con_iva)::numeric END AS agreed_price,
-    nullif(btrim(entidad_financiera),'') AS finance,
-    nullif(btrim(etapa),'') AS stage
-  FROM public.notas_venta_raw
-), n AS MATERIALIZED (
-  SELECT DISTINCT nv || '@' || creation_serial::text AS nv_id, * FROM source
-), notes AS (
+WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
   SELECT nv_id,nv,creation_serial,creation_date,
     count(*)::int AS distinct_rows,count(DISTINCT customer)::int AS customers,
     count(DISTINCT store_raw)::int AS stores,count(DISTINCT seller_raw)::int AS sellers,
@@ -98,20 +73,17 @@ WITH source AS MATERIALIZED (
   SELECT nv_id,jsonb_agg(to_jsonb(p)-'nv_id' ORDER BY version_id,price_episode_id) AS price_episodes
   FROM price_keys p GROUP BY nv_id
 ), forum_latest AS (
-  SELECT max(snapshot_date) AS snapshot_date FROM public.forum_funnel_raw
-  WHERE snapshot_date <= $1::date
+  SELECT max(snapshot_date) AS snapshot_date FROM public.forum_funnel_raw WHERE snapshot_date <= $1::date
 ), forum_refs AS (
-  -- Candidate only: the gateway operation ID is not an ERP operation ID.
-  SELECT DISTINCT n.nv_id,f.numero_operacion::text AS forum_operation_id,f.snapshot_date,f.source_type,f.tipo_proceso,
-    f.fecha_cotizacion::date,f.fecha_precurse::date,f.fecha_curse::date,f.monto_financiado
-  FROM n JOIN public.forum_funnel_raw f ON f.snapshot_date=(SELECT snapshot_date FROM forum_latest)
-    AND n.customer=left(regexp_replace(f.rut,'[^0-9Kk]','','g'),-1)
-    AND n.customer_name<>'' AND n.customer_name=upper(btrim(f.nombre_completo))
-    AND (n.store_raw=upper(btrim(f.sucursal)) OR EXISTS (SELECT 1 FROM sm JOIN fm USING(store_id) WHERE sm.label=n.store_raw AND fm.label=upper(btrim(f.sucursal))))
-    AND (n.model=upper(btrim(f.modelo_vehiculo)) OR n.version=upper(btrim(f.version_vehiculo)))
-    AND f.fecha_cotizacion::date BETWEEN n.creation_date-30 AND n.creation_date+30
-    AND f.fecha_cotizacion::date<=$1::date
-  WHERE f.numero_operacion IS NOT NULL
+  -- Hash-join on normalized identity first; all other predicates are residual.
+  SELECT DISTINCT n.nv_id,f.forum_operation_id,f.snapshot_date,f.source_type,f.tipo_proceso,
+    f.fecha_cotizacion,f.fecha_precurse,f.fecha_curse,f.monto_financiado
+  FROM n JOIN nv_forum_identity f ON n.customer=f.customer AND n.customer_name=f.customer_name
+  LEFT JOIN sm ON sm.label=n.store_raw
+  WHERE n.customer_name<>'' AND (n.store_raw=f.store_raw OR sm.store_id=f.store_id)
+    AND (n.model=f.model OR n.version=f.version)
+    AND f.fecha_cotizacion BETWEEN n.creation_date-30 AND n.creation_date+30
+    AND n.creation_date BETWEEN f.fecha_cotizacion-30 AND f.fecha_cotizacion+30
 ), forum_roll AS (
   SELECT nv_id,count(DISTINCT forum_operation_id)::int AS candidate_count,
     jsonb_agg(to_jsonb(f)-'nv_id' ORDER BY to_jsonb(f)::text) AS candidates
@@ -124,36 +96,24 @@ WITH source AS MATERIALIZED (
 ), crm_roll AS (
   SELECT nv_id,jsonb_agg(to_jsonb(c)-'nv_id' ORDER BY legacy_crm_id,vin) AS legacy_crm_refs FROM crm_refs c GROUP BY nv_id
 ), sf_refs AS (
-  SELECT DISTINCT n.nv_id,sf.id AS lead_id,sf.opportunity_id,(sf.created_at AT TIME ZONE 'America/Santiago')::date AS created_date,sf.origin,sf.lead_status
-  FROM n JOIN nv_sf_candidate_source sf ON
-    ((n.customer=left(regexp_replace(coalesce(sf.rut,''),'[^0-9Kk]','','g'),-1) AND n.customer_name=upper(btrim(sf.name)))
-      OR (n.customer=left(regexp_replace(coalesce(sf.company_rut,''),'[^0-9Kk]','','g'),-1) AND n.customer_name=upper(btrim(sf.company))))
-    AND n.customer_name<>''
-    AND (sf.created_at AT TIME ZONE 'America/Santiago')::date BETWEEN n.creation_date-30 AND n.creation_date+30
-  WHERE (sf.created_at AT TIME ZONE 'America/Santiago')::date BETWEEN $4::date AND $1::date
+  SELECT DISTINCT n.nv_id,sf.id AS lead_id,sf.opportunity_id,sf.created_date,sf.origin,sf.lead_status
+  FROM n JOIN nv_sf_identity sf ON n.customer=sf.customer AND n.customer_name=sf.customer_name
+  WHERE n.customer_name<>'' AND n.creation_date BETWEEN $3::date-30 AND $1::date
+    AND sf.created_date BETWEEN n.creation_date-30 AND n.creation_date+30
 ), sf_roll AS (
   SELECT nv_id,count(*)::int AS candidate_count,jsonb_agg(to_jsonb(sf)-'nv_id' ORDER BY lead_id) AS candidates
   FROM sf_refs sf GROUP BY nv_id
 ), nc_refs AS (
-  -- A credit note can be partial; references do not independently cancel a sale.
-  SELECT DISTINCT n.nv_id,n.invoice,nc.numero::text AS credit_note,nc.fecha,nc.anulado
-  FROM n JOIN public.notas_credito_raw nc ON btrim(nc.nfactura)=substring(n.invoice FROM '[0-9]+$')
-    AND (n.customer=left(regexp_replace(nc.rut,'[^0-9Kk]','','g'),-1) OR n.customer=btrim(nc.rut))
+  -- The two NC identity forms are normalized separately, no OR join.
+  SELECT DISTINCT n.nv_id,n.invoice,nc.credit_note,nc.fecha,nc.anulado
+  FROM n JOIN nv_nc_identity nc ON n.customer=nc.customer AND nc.invoice_number=substring(n.invoice FROM '[0-9]+$')
   WHERE n.invoice IS NOT NULL
 ), nc_roll AS (
   SELECT nv_id,jsonb_agg(to_jsonb(c)-'nv_id' ORDER BY invoice,credit_note,fecha) AS candidates FROM nc_refs c GROUP BY nv_id
 ), history AS (
-  -- The legacy event key alone is unsafe. Corroborate the creation serial inside its rows.
-  SELECT n.nv_id,min(e.source_date) AS seen,
-    min(e.source_date) FILTER(WHERE upper(r->>'esta_autorizado')='TRUE') AS authorized_seen,
-    min(e.source_date) FILTER(WHERE r->>'numero_recibo'~'^[0-9]+$' AND
-      CASE WHEN r->>'importe'~'^[0-9]+(\.[0-9]+)?$' THEN (r->>'importe')::numeric>0 ELSE false END) AS paid_seen
-  FROM public.nv_history_events_v01 e
-  JOIN notes n ON n.nv=e.nv
-  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.payload->'rows')='array' THEN e.payload->'rows' ELSE '[]'::jsonb END) r
-  WHERE e.run_hash=$2 AND e.source_date BETWEEN n.creation_date AND $1::date AND n.customers=1 AND n.stores=1 AND e.event IN ('FIRST_OBSERVED','STATE_CHANGED','REAPPEARED')
-    AND CASE WHEN r->>'fecha_creacion_nv'~'^[0-9]+(\.[0-9]+)?$' THEN (r->>'fecha_creacion_nv')::numeric=n.creation_serial ELSE false END
-  GROUP BY n.nv_id
+  SELECT n.nv_id,h.seen,h.authorized_seen,h.paid_seen
+  FROM notes n JOIN nv_history_roll h ON h.nv=n.nv AND h.creation_serial=n.creation_serial
+  WHERE n.customers=1 AND n.stores=1
 )
 SELECT n.nv_id,n.nv AS nota_de_venta,n.creation_serial AS fecha_creacion_origen,n.creation_date AS fecha_creacion,
   sm.store_id AS sucursal_id,pm.seller_id AS persona_id,
@@ -174,7 +134,7 @@ SELECT n.nv_id,n.nv AS nota_de_venta,n.creation_serial AS fecha_creacion_origen,
   least(h.paid_seen,CASE WHEN p.positive_observed THEN $1::date END) AS primer_abono_observado,
   (SELECT snapshot_date FROM forum_latest) AS forum_cutoff,
   coalesce(f.candidate_count,0) AS forum_candidate_count,
-  $3::text AS salesforce_source_status,$4::date AS salesforce_coverage_from,
+  $2::text AS salesforce_source_status,$3::date AS salesforce_coverage_from,
   coalesce(sf.candidate_count,0) AS salesforce_candidate_count,
   jsonb_build_object('operations',n.operation_ids,'store_label',n.store_raw,'seller_label',n.seller_raw,
     'finance_entities',n.finance_entities,'receipt_count',coalesce(p.receipt_count,0),'source_distinct_rows',n.distinct_rows,

@@ -369,6 +369,7 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
       .update(history?.run_hash??'NO_HISTORY').update(sfNv.signature)
       .update(readFileSync(new URL('../lib/canonical/refresh-nota-venta-canonico-v01.js',import.meta.url)))
       .update(readFileSync(new URL('../lib/canonical/nota-venta-canonico-v01.sql',import.meta.url)))
+      .update(readFileSync(new URL('../lib/canonical/nota-venta-source-v01.sql',import.meta.url)))
       .update(readFileSync(new URL('../lib/canonical/nv-salesforce-candidates.js',import.meta.url))).digest('hex');
     await runStage(client, cutoff, 'nota_venta_canonica_v01', nvSignature,
       () => refreshNotaVentaCanonicoV01({cutoff,execute:(text,values)=>sql(client,text,values),

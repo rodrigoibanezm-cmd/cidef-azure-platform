@@ -22,6 +22,7 @@ on:
       - 'test/sales-nv-history-postgres.test.js'
       - 'lib/canonical/refresh-nota-venta-canonico-v01.js'
       - 'lib/canonical/nota-venta-canonico-v01.sql'
+      - 'lib/canonical/nota-venta-source-v01.sql'
       - 'lib/canonical/nv-salesforce-candidates.js'
       - 'test/nv-canonical-postgres.test.js'
       - 'src/loaders/sales/import-notas-venta.js'

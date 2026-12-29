@@ -87,6 +87,41 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   await exec("UPDATE public.notas_venta_raw SET fecha_creacion_nv='bad' WHERE nota_de_venta='101'");
   await assert.rejects(()=>refresh(missing),/NV_SOURCE_IDENTITY_INVALID/);
   assert.equal((await exec('SELECT count(*)::int AS n FROM public.nota_venta_canonica_v01 WHERE observed_in_raw'))[0].n,3);
+  // Real-volume regression: production observed 66,593 source rows, 48,155 NV
+  // identities, 108,248 events, 6,007 FORUM snapshot rows and 36k NC rows.
+  // Deliberately include dense Salesforce and history candidate populations.
+  await exec("UPDATE public.notas_venta_raw SET fecha_creacion_nv=$1 WHERE nota_de_venta='101'",[creation]);
+  await exec(`INSERT INTO public.notas_venta_raw
+    SELECT (200000+i)::text,$1,'OP'||i,'T'||lpad(i::text,16,'0'),(10000000+i)::text,'CUSTOMER '||i,
+      'STORE A','SELLER A','FOTON','G7','G7 V','TRUE','FALSE','FVE - X-1-'||(200000+i),
+      (7000000+i)::text,'100000','15000000','FORUM','PATIO'
+    FROM generate_series(1,48000) i`,[creation]);
+  await exec(`INSERT INTO public.notas_venta_raw
+    SELECT nota_de_venta,fecha_creacion_nv,nro_operacion,chasis,cliente,razon_social,desc_sucursal_vta,vendedor,
+      desc_mae_marca,modelo,modelo_comercial,esta_autorizado,esta_pendiente_entrega,factura,
+      (8000000+nota_de_venta::int)::text,'200000',precio_vta_pesos_con_iva,entidad_financiera,etapa
+    FROM public.notas_venta_raw WHERE nota_de_venta::int BETWEEN 200001 AND 218000`);
+  await exec(`INSERT INTO public.ventas_raw SELECT 'T'||lpad(i::text,16,'0'),'OP'||i,'FVE - X-1-'||(200000+i),(200000+i)::text FROM generate_series(1,48000) i`);
+  await exec(`INSERT INTO public.vehiculo_canonico SELECT 'T'||lpad(i::text,16,'0'),false,3,true,(200000+i)::text,'PATIO','AA',null,'RED',null,'2026-12-21'::timestamp,'2026-12-21'::timestamp FROM generate_series(1,48000) i`);
+  await exec(`INSERT INTO public.forum_funnel_raw SELECT '2026-12-28'::date,100+i,'PRECURSE','PRE CURSADA','2026-12-20'::timestamp,
+    '2026-12-21'::timestamp,null,10000000,(10000000+i)::text||'-0','CUSTOMER '||i,'FORUM STORE','G7','G7 V' FROM generate_series(1,6000) i`);
+  await exec(`INSERT INTO public.notas_credito_raw SELECT (200000+i)::text,(10000000+i)::text,'NC'||i,'2026-12-22','FALSE' FROM generate_series(1,36000) i`);
+  await exec(`INSERT INTO public.nv_history_events_v01
+    SELECT 'ref',(200000+1+(i%48000))::text,'2026-12-21'::date,'STATE_CHANGED',
+     jsonb_build_object('rows',jsonb_build_array(jsonb_build_object('fecha_creacion_nv',$1::text,'esta_autorizado','TRUE','numero_recibo','555','importe','100000')))
+    FROM generate_series(1,108248)i`,[creation]);
+  const denseSf={...sf,rows:[...sf.rows,...Array.from({length:6000},(_,j)=>{
+    const i=j+1;return {id:'00Q'+String(i).padStart(12,'0')+'AAA',rut:String(10000000+i)+'-0',
+      name:'CUSTOMER '+i,created_at:'2026-12-20T15:00:00.000Z',opportunity_id:null};
+  })]};
+  const started=Date.now();const dense=await refresh(denseSf);const elapsed=Date.now()-started;
+  console.log(JSON.stringify({event:'NV_SCALE_TEST',raw_rows:dense.raw_rows,notes:dense.notes,forum_candidates:dense.forum_candidates,
+    salesforce_candidates:dense.salesforce_candidates,elapsed_ms:elapsed}));
+  assert.equal(dense.notes,48003);
+  assert.equal(dense.forum_candidates,6001);
+  assert.equal(dense.salesforce_candidates,6001);
+  assert.ok(elapsed<40000,'Production-volume fixture exceeded 40 seconds');
+
  }finally{await client.end();}
 });
 test('Salesforce read is bounded, read-only and fail closed on partial pages',async()=>{
