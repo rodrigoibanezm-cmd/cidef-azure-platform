@@ -118,8 +118,12 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   console.log(JSON.stringify({event:'NV_SCALE_TEST',raw_rows:dense.raw_rows,notes:dense.notes,forum_candidates:dense.forum_candidates,
     salesforce_candidates:dense.salesforce_candidates,elapsed_ms:elapsed}));
   assert.equal(dense.notes,48003);
-  assert.equal(dense.forum_candidates,6001);
-  assert.equal(dense.salesforce_candidates,6001);
+  // Two distinct fixture NVs (100 and 101) share the same external candidate;
+  // each is visible as a possible link, never an attributed/certified operation.
+  assert.equal(dense.forum_candidates,6002);
+  assert.equal(dense.salesforce_candidates,6002);
+  const candidates=await exec("SELECT facts->>'external_link_authority' AS authority,forum_candidate_count,salesforce_candidate_count FROM public.nota_venta_canonica_v01 WHERE nota_de_venta='101'");
+  assert.deepEqual(candidates[0],{authority:'CANDIDATE_ONLY',forum_candidate_count:1,salesforce_candidate_count:1});
   assert.ok(elapsed<40000,'Production-volume fixture exceeded 40 seconds');
 
  }finally{await client.end();}
