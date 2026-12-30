@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { refreshNotaVentaCanonicoV01 } from '../lib/canonical/refresh-nota-venta-canonico-v01.js';
+import { guardNvPreviewStatement } from '../lib/canonical/nv-preview-query-guard.js';
 import { readNvSalesforceCandidates } from '../lib/canonical/nv-salesforce-candidates.js';
 
 const cutoff='2026-12-29';
@@ -138,6 +139,15 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   await sale(213,'R13',8213,{date:'2026-12-19'});await note(213,'R13',8213);
   // Multiple customer identities within the same NV remain review.
   await sale(214,'R14',8214);await note(214,'R14',8214);await note(214,'R14',8214,{cliente:'22222222'});
+  const existingBefore=await exec("SELECT count(*)::int AS n,max(updated_at)::text AS last FROM public.nota_venta_canonica_v01");
+  await exec('BEGIN ISOLATION LEVEL REPEATABLE READ');
+  const preview=await refreshNotaVentaCanonicoV01({cutoff,execute:(sql,params)=>{guardNvPreviewStatement(sql);return exec(sql,params)},salesforce:missing,historyRun:'ref',previewOnly:true});
+  assert.throws(()=>guardNvPreviewStatement('UPDATE public.nota_venta_canonica_v01 SET recognized_vins=0'),/NV_PREVIEW_UNAPPROVED_STATEMENT/);
+  assert.throws(()=>guardNvPreviewStatement('SELECT 1; DELETE FROM public.ventas_raw'),/NV_PREVIEW_UNAPPROVED_STATEMENT/);
+  assert.equal(preview.authority,'NV_SALES_RECOGNITION_PREVIEW_NOT_PUBLISHED');
+  assert.equal(preview.impact.after_recognized_notes,5);assert.equal(preview.impact.increased_notes,4);
+  assert.deepEqual(await exec("SELECT count(*)::int AS n,max(updated_at)::text AS last FROM public.nota_venta_canonica_v01"),existingBefore);
+  await exec('ROLLBACK');
   const nvProof=await refresh(missing);
   const proofRows=await exec("SELECT nota_de_venta,invoice_status,recognized_vins,facts FROM public.nota_venta_canonica_v01 WHERE nota_de_venta::int BETWEEN 201 AND 214 ORDER BY nota_de_venta::int");
   const byNote=new Map(proofRows.map(r=>[Number(r.nota_de_venta),r]));
