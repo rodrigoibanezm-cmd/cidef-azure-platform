@@ -452,3 +452,5 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 - P3 CI 52640779191 SUCCESS 23/23 regresión + 4/4 privado (0 skip) y smoke Docker 52640779206 SUCCESS. Falta deploy autorizado, credenciales, retención y cliente real. Sin captura operativa.
 
 - 20:58 CL: se retira requisito token de cliente; cifrado y límite de un evento por run se mantienen. No activar sin autorización específica y llave válida de servidor. CI revisada pendiente.
+
+- 21:33 CL: captura abierta CI 52641619082 y smoke 52641619070 SUCCESS. Deploy 52644362415 revisión 119, secretRef configurado por Rodrigo y revisión 120 activa. P3 evento 36132 RECORDED, evidencia P1 evento 36131 (316 VIN propias al 29/12), persistencia cifrada AES-256-GCM y run_trace saneado comprobados. API activa; cliente ChatGPT necesita refresco/validación de llamada final. No cambios P1/P2.
