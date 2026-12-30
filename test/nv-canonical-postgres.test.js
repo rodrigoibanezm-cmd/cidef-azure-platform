@@ -141,13 +141,26 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   await sale(214,'R14',8214);await note(214,'R14',8214);await note(214,'R14',8214,{cliente:'22222222'});
   const existingBefore=await exec("SELECT count(*)::int AS n,max(updated_at)::text AS last FROM public.nota_venta_canonica_v01");
   await exec('BEGIN ISOLATION LEVEL REPEATABLE READ');
+  await exec(`INSERT INTO public.nota_venta_canonica_v01
+    SELECT (jsonb_populate_record(NULL::public.nota_venta_canonica_v01,
+      to_jsonb(b)||jsonb_build_object('nv_id',$1::text,'nota_de_venta','203',
+        'fecha_creacion_origen',$2::numeric,'recognized_vins',1,'vin_count',1,
+        'invoice_status','INVOICED_RECOGNIZED','facts',jsonb_build_object('lines',jsonb_build_array(
+          jsonb_build_object('vin',$3::text,'recognized_sale_date','2026-12-22')))))).*
+    FROM public.nota_venta_canonica_v01 b WHERE b.observed_in_raw AND b.recognized_vins>0 LIMIT 1`,
+    ['203@'+creation,creation,vin(203)]);
+  const previewBefore=await exec("SELECT count(*)::int AS n,max(updated_at)::text AS last FROM public.nota_venta_canonica_v01");
   const preview=await refreshNotaVentaCanonicoV01({cutoff,execute:(sql,params)=>{guardNvPreviewStatement(sql);return exec(sql,params)},salesforce:missing,historyRun:'ref',previewOnly:true});
   assert.throws(()=>guardNvPreviewStatement('UPDATE public.nota_venta_canonica_v01 SET recognized_vins=0'),/NV_PREVIEW_UNAPPROVED_STATEMENT/);
   assert.throws(()=>guardNvPreviewStatement('SELECT 1; DELETE FROM public.ventas_raw'),/NV_PREVIEW_UNAPPROVED_STATEMENT/);
   assert.equal(preview.authority,'NV_SALES_RECOGNITION_PREVIEW_NOT_PUBLISHED');
   assert.equal(preview.impact.after_recognized_notes,5);assert.equal(preview.impact.increased_notes,4);
-  assert.deepEqual(await exec("SELECT count(*)::int AS n,max(updated_at)::text AS last FROM public.nota_venta_canonica_v01"),existingBefore);
+  assert.equal(preview.impact.decreased_notes,1);
+  assert.ok(preview.diagnostics.lost_links_by_reason.some(r=>r.reason==="CUSTOMER_MISMATCH"&&r.lost_links===1));
+  assert.equal(preview.diagnostics.gains_by_match_rule.reduce((sum,r)=>sum+r.gained_links,0),4);
+  assert.deepEqual(await exec("SELECT count(*)::int AS n,max(updated_at)::text AS last FROM public.nota_venta_canonica_v01"),previewBefore);
   await exec('ROLLBACK');
+  assert.deepEqual(await exec("SELECT count(*)::int AS n,max(updated_at)::text AS last FROM public.nota_venta_canonica_v01"),existingBefore);
   const nvProof=await refresh(missing);
   const proofRows=await exec("SELECT nota_de_venta,invoice_status,recognized_vins,facts FROM public.nota_venta_canonica_v01 WHERE nota_de_venta::int BETWEEN 201 AND 214 ORDER BY nota_de_venta::int");
   const byNote=new Map(proofRows.map(r=>[Number(r.nota_de_venta),r]));
