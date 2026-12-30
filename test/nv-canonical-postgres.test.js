@@ -35,7 +35,13 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   CREATE TABLE public.producto_aliases_v01(fuente text,nivel text,estado text,contexto_marca_raw text,valor_raw text,version_id bigint,modelo_id bigint);
   CREATE TABLE public.versiones_master_v01(version_id bigint,modelo_id bigint);
   CREATE TABLE public.modelos_master_v01(modelo_id bigint,nombre_canonico text);
-  CREATE TABLE public.ventas_raw(nro_vin_chasis text,nro_operacion text,factura text,nro_factura text);
+  CREATE TABLE public.ventas_raw(id bigserial PRIMARY KEY,nro_vin_chasis text,nro_operacion text,factura text,nro_factura text,
+    cliente text,fecha_factura text,id_sucursal_vta text,categoria_cliente text,razon_social text,articulo text,desc_articulo text,
+    nombre_usuario text,precio_vta text,precio_vta_pesos_con_iva text,desc_sucursal_vta text,id_mae_marca text,desc_mae_marca text,
+    nro_propuesta text,entidad_financiera text);
+  CREATE TABLE public.vehiculos_raw(vin_chasis text,vigente text,esta_reservado text,numero_factura text,fecha_factura text);
+  CREATE TABLE public.sucursales_master(id_sucursal_vta text,sucursal_id bigint,tipo_canal text,nombre_canonico text);
+  INSERT INTO public.sucursales_master VALUES ('S1',1,'CIDEF','STORE A'),('S2',2,'CIDEF','STORE B');
   CREATE TABLE public.vehiculo_canonico(vin text PRIMARY KEY,producto_conflicto boolean,version_id bigint,vendido boolean,
     numero_factura text,bodega_fuente text,etapa text,fecha_eta timestamp,color_raw text,fecha_inscripcion_rvm date,
     fecha_venta_reconocida timestamp,fecha_factura timestamp);
@@ -53,7 +59,8 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   INSERT INTO public.producto_aliases_v01 VALUES ('notas_venta_raw','VERSION','RESUELTO','FOTON','G7 V',3,88),('forum_funnel','MODELO','RESUELTO',null,'G7',null,88);
   INSERT INTO public.versiones_master_v01 VALUES (3,88);
   INSERT INTO public.modelos_master_v01 VALUES (88,'G7');
-  INSERT INTO public.ventas_raw VALUES ('${a}','O1','FVE - X-1-1234','1234');
+  INSERT INTO public.ventas_raw(nro_vin_chasis,nro_operacion,factura,nro_factura,cliente,fecha_factura,id_sucursal_vta,categoria_cliente)
+    VALUES ('${a}','O1','FVE - X-1-1234','1234','12345678','2026-12-21','S1','Cliente General');
   INSERT INTO public.vehiculo_canonico VALUES ('${a}',false,3,true,'1234','PATIO','AA',null,'RED','2026-12-22','2026-12-21','2026-12-21'),
     ('${b}',false,3,true,'9999','PATIO','AA',null,'WHITE',null,'2026-12-28','2026-12-28');
   INSERT INTO public.price_episode_canonico_v01 VALUES (1,10,3,'2026-12-01',null,15000000,15000000,14000000,'OK');
@@ -94,6 +101,67 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
   await exec("UPDATE public.notas_venta_raw SET fecha_creacion_nv='bad' WHERE nota_de_venta='101'");
   await assert.rejects(()=>refresh(missing),/NV_SOURCE_IDENTITY_INVALID/);
   assert.equal((await exec('SELECT count(*)::int AS n FROM public.nota_venta_canonica_v01 WHERE observed_in_raw'))[0].n,3);
+  // Current P1 recognition is the authority, not the vehicle's current invoice.
+  // Keep fixtures independent of the volume case and use synthetic identities.
+  await exec("UPDATE public.notas_venta_raw SET fecha_creacion_nv=$1 WHERE nota_de_venta='101'",[creation]);
+  const vin=i=>'Z'+String(i).padStart(16,'0');
+  const buyer='98765432', inv=n=>'FVE - X-1-'+n;
+  const sale=async(i,op,number,{customer=buyer,date='2026-12-23',store='S1',category='Cliente General'}={})=>
+    exec("INSERT INTO public.ventas_raw(nro_vin_chasis,nro_operacion,factura,nro_factura,cliente,fecha_factura,id_sucursal_vta,categoria_cliente) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+      [vin(i),op,inv(number),String(number),customer,date,store,category]);
+  const note=async(i,op,number,extra={})=>insert({nota_de_venta:String(i),nro_operacion:op,chasis:vin(i),cliente:buyer,razon_social:'SYNTHETIC B',
+    factura:inv(number),numero_recibo:String(10000+i),importe:'10000',...extra});
+  // P1 resolves exact-date tie using lowest source id: winner inserted first.
+  await sale(201,'R1',9201);await sale(201,'R1',8201);await note(201,'R1',8201);
+  await exec("INSERT INTO public.vehiculo_canonico(vin,vendido,numero_factura,fecha_factura) VALUES($1,true,'8201','2026-12-23')",[vin(201)]);
+  await exec("INSERT INTO public.crm_sales_vin_bridge_v01 VALUES ('legacy-new-invoice','EXACT',$1,'R1','9201','MATCHED')",[vin(201)]);
+  await exec("INSERT INTO public.notas_credito_raw VALUES ('9201','98765432','NC-CANDIDATE','2026-12-24','FALSE')");
+  // A physically stale vehicle canonical row must not block exact P1 recognition.
+  await sale(202,'R2',8202);await note(202,'R2',8202);
+  // Reject a later sale to a different buyer, operation or store.
+  await sale(203,'R3',8203,{date:'2026-12-22'});await sale(203,'R3',9203,{customer:'11111111'});await note(203,'R3',8203);
+  await sale(204,'R4',8204,{date:'2026-12-22'});await sale(204,'OTHER',9204);await note(204,'R4',8204);
+  await sale(205,'R5',8205,{date:'2026-12-22'});await sale(205,'R5',9205,{store:'S2'});await note(205,'R5',8205);
+  // Same cut/operation, but P1 excludes available (returned) stock.
+  await sale(206,'R6',8206);await note(206,'R6',8206);
+  await exec("INSERT INTO public.vehiculos_raw VALUES($1,'1','0',NULL,NULL)",[vin(206)]);
+  // Future invoice cannot displace sale recognized through current cutoff.
+  await sale(207,'R7',8207);await sale(207,'R7',9207,{date:'2026-12-30'});await note(207,'R7',8207);
+  // One source sale cannot be attributed to two distinct NV identities.
+  await sale(208,'R8',8208);await note(208,'R8',8208);
+  await note(209,'R8',8208,{chasis:vin(208)});
+  // Preserve exact dealer invoice; do not extend replacement rule to dealers.
+  await sale(210,'R10',8210,{category:'Concesionaria'});await note(210,'R10',8210);
+  await sale(211,'R11',9211,{category:'Concesionaria'});await sale(211,'R11',8211,{category:'Concesionaria'});await note(211,'R11',8211);
+  // No invoice anchor and sale predates creation: fail closed.
+  await sale(212,'R12',9212);await note(212,'R12',8212);
+  await sale(213,'R13',8213,{date:'2026-12-19'});await note(213,'R13',8213);
+  // Multiple customer identities within the same NV remain review.
+  await sale(214,'R14',8214);await note(214,'R14',8214);await note(214,'R14',8214,{cliente:'22222222'});
+  const nvProof=await refresh(missing);
+  const proofRows=await exec("SELECT nota_de_venta,invoice_status,recognized_vins,facts FROM public.nota_venta_canonica_v01 WHERE nota_de_venta::int BETWEEN 201 AND 214 ORDER BY nota_de_venta::int");
+  const byNote=new Map(proofRows.map(r=>[Number(r.nota_de_venta),r]));
+  for(const i of [201,202,207,210])assert.equal(byNote.get(i).invoice_status,'INVOICED_RECOGNIZED','case '+i);
+  for(const i of [203,204,205,206,208,209,211,212,213])assert.equal(byNote.get(i).invoice_status,'INVOICE_UNRECONCILED','case '+i);
+  assert.equal(byNote.get(214).invoice_status,'IDENTITY_REVIEW');
+  assert.equal(byNote.get(214).recognized_vins,0);
+  const rep=byNote.get(201).facts.lines[0];
+  assert.equal(rep.invoice,inv(8201));assert.equal(rep.recognized_invoice,inv(9201));
+  assert.equal(rep.recognized_sale_date,'2026-12-23');assert.equal(rep.vehicle_invoice_date,null);
+  assert.equal(rep.recognition_match_rule,'P1_SAME_OPERATION_CUSTOMER_STORE');
+  assert.equal(byNote.get(201).facts.legacy_crm_refs[0].legacy_crm_id,'legacy-new-invoice');
+  assert.equal(byNote.get(201).facts.sales_recognition_authority,'P1_SALES_CURRENT_CUT');
+  assert.equal(byNote.get(201).facts.credit_note_candidates[0].credit_note,'NC-CANDIDATE');
+  assert.equal(byNote.get(202).facts.lines[0].recognition_match_rule,'P1_EXACT_INVOICE');
+  assert.equal(byNote.get(207).facts.lines[0].recognized_invoice,inv(8207));
+  assert.equal(nvProof.sales_recognition.authority,'SALES_CURRENT_CUT_RECOGNITION');
+  assert.equal(nvProof.recognized_vins,5);
+  await exec("DELETE FROM public.notas_venta_raw WHERE nota_de_venta::int BETWEEN 201 AND 214");
+  await exec("DELETE FROM public.ventas_raw WHERE left(nro_vin_chasis,1)='Z'");
+  await exec("DELETE FROM public.vehiculo_canonico WHERE left(vin,1)='Z'");
+  await exec("DELETE FROM public.vehiculos_raw WHERE left(vin_chasis,1)='Z'");
+  await exec("DELETE FROM public.crm_sales_vin_bridge_v01 WHERE crm_id='legacy-new-invoice'");
+  await exec("DELETE FROM public.notas_credito_raw WHERE numero='NC-CANDIDATE'");
   // Real-volume regression: production observed 66,593 source rows, 48,155 NV
   // identities, 108,248 events, 6,007 FORUM snapshot rows and 36k NC rows.
   // Deliberately include dense Salesforce and history candidate populations.
@@ -108,7 +176,9 @@ test('canonical NV separates reused numbers, dedupes receipts and does not certi
       desc_mae_marca,modelo,modelo_comercial,esta_autorizado,esta_pendiente_entrega,factura,
       (8000000+nota_de_venta::int)::text,'200000',precio_vta_pesos_con_iva,entidad_financiera,etapa
     FROM public.notas_venta_raw WHERE nota_de_venta::int BETWEEN 200001 AND 218000`);
-  await exec(`INSERT INTO public.ventas_raw SELECT 'T'||lpad(i::text,16,'0'),'OP'||i,'FVE - X-1-'||(200000+i),(200000+i)::text FROM generate_series(1,48000) i`);
+  await exec(`INSERT INTO public.ventas_raw(nro_vin_chasis,nro_operacion,factura,nro_factura,cliente,fecha_factura,id_sucursal_vta,categoria_cliente)
+    SELECT 'T'||lpad(i::text,16,'0'),'OP'||i,'FVE - X-1-'||(200000+i),(200000+i)::text,(10000000+i)::text,
+      '2026-12-21','S1','Cliente General' FROM generate_series(1,48000) i`);
   await exec(`INSERT INTO public.vehiculo_canonico SELECT 'T'||lpad(i::text,16,'0'),false,3,true,(200000+i)::text,'PATIO','AA',null,'RED',null,'2026-12-21'::timestamp,'2026-12-21'::timestamp FROM generate_series(1,48000) i`);
   await exec(`INSERT INTO public.forum_funnel_raw SELECT '2026-12-28'::date,100+i,'PRECURSE','PRE CURSADA','2026-12-20'::timestamp,
     '2026-12-21'::timestamp,null,10000000,(10000000+i)::text||'-0','CUSTOMER '||i,'FORUM STORE','G7','G7 V' FROM generate_series(1,6000) i`);

@@ -58,9 +58,32 @@ WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
 ), unkeyed_payments AS (
   SELECT nv_id,bool_or(coalesce(amount,0)<>0 OR (receipt IS NOT NULL AND receipt!~'^[0-9]+$')) AS uncertain
   FROM n WHERE receipt IS NULL OR receipt!~'^[0-9]+$' GROUP BY 1
-), s AS MATERIALIZED (
-  SELECT DISTINCT upper(btrim(nro_vin_chasis)) AS vin,btrim(nro_operacion) AS op,btrim(factura) AS invoice,btrim(nro_factura) AS invoice_number
-  FROM public.ventas_raw WHERE nullif(btrim(nro_vin_chasis),'') IS NOT NULL
+), p1_winners AS MATERIALIZED (
+  -- A normalized VIN with more than one P1 winner is ambiguous; do not choose one.
+  SELECT p.* FROM nv_sales_link_input p JOIN (
+    SELECT vin FROM nv_sales_link_input WHERE sale_date IS NOT NULL GROUP BY vin HAVING count(*)=1
+  ) w USING(vin) WHERE p.sale_date IS NOT NULL AND p.invoice IS NOT NULL AND p.invoice_number IS NOT NULL
+), nv_sale_candidates AS MATERIALIZED (
+  SELECT DISTINCT n.nv_id,n.vin,n.op,n.invoice,p.source_id,p.sale_date,
+    p.invoice AS recognized_invoice,p.invoice_number AS recognized_invoice_number,
+    p.store_id AS recognized_store_id,
+    CASE WHEN p.invoice=n.invoice THEN 'P1_EXACT_INVOICE'
+         ELSE 'P1_SAME_OPERATION_CUSTOMER_STORE' END AS recognition_match_rule
+  FROM n JOIN notes note USING(nv_id) JOIN p1_winners p ON p.vin=n.vin AND p.op=n.op AND p.customer=n.customer
+  LEFT JOIN sm branch ON branch.label=n.store_raw
+  WHERE n.invoice IS NOT NULL AND n.customer IS NOT NULL AND n.creation_date<=p.sale_date
+    AND note.customers=1 AND note.stores=1 AND note.sellers<=1 AND note.operations<=1
+    AND ((p.category='Cliente General' AND p.store_id IS NOT NULL AND p.store_id=branch.store_id)
+      OR (p.category='Concesionaria' AND p.invoice=n.invoice))
+    AND EXISTS (SELECT 1 FROM nv_sales_link_input anchor
+      WHERE anchor.vin=p.vin AND anchor.op=p.op AND anchor.customer=p.customer
+        AND anchor.invoice=n.invoice AND anchor.category=p.category
+        AND (p.category='Concesionaria' OR anchor.store_id=p.store_id))
+), nv_sale_matches AS MATERIALIZED (
+  -- A P1 source sale cannot be counted against more than one NV identity.
+  SELECT a.* FROM nv_sale_candidates a JOIN (
+    SELECT source_id FROM nv_sale_candidates GROUP BY source_id HAVING count(DISTINCT nv_id)=1
+  ) unique_link USING(source_id)
 ), lines AS MATERIALIZED (
   SELECT DISTINCT n.nv_id,n.vin,n.op,n.invoice,n.agreed_price,n.brand,n.model,n.version,n.stage,
     CASE WHEN c.producto_conflicto OR (c.version_id IS NOT NULL AND vm.version_id IS NOT NULL AND c.version_id<>vm.version_id)
@@ -70,16 +93,17 @@ WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
       THEN NULL ELSE coalesce(cv.modelo_id,vmodel.modelo_id,nm.model_id) END AS model_id,
     c.vendido AS canonical_sold,c.version_id AS vehicle_version_id,c.bodega_fuente,c.etapa AS inventory_stage,
     c.fecha_eta,c.color_raw,c.fecha_inscripcion_rvm,
-    CASE WHEN s.vin IS NOT NULL AND c.vendido AND c.numero_factura=s.invoice_number
-          AND c.fecha_venta_reconocida::date <= $1::date THEN c.fecha_venta_reconocida::date END AS recognized_sale_date,
-    CASE WHEN s.vin IS NOT NULL AND c.vendido AND c.numero_factura=s.invoice_number
-          AND c.fecha_venta_reconocida::date <= $1::date THEN c.fecha_factura::date END AS vehicle_invoice_date
+    s.sale_date AS recognized_sale_date,s.recognized_invoice,s.recognized_invoice_number,
+    s.source_id AS recognized_sale_source_id,s.recognized_store_id,s.recognition_match_rule,
+    -- Physical invoice date is vehicle metadata, not the commercial date.
+    CASE WHEN s.source_id IS NOT NULL AND c.vendido AND c.numero_factura=s.recognized_invoice_number
+      THEN c.fecha_factura::date END AS vehicle_invoice_date
   FROM n LEFT JOIN public.vehiculo_canonico c ON c.vin=n.vin
   LEFT JOIN versions vm ON vm.brand=n.brand AND vm.version=n.version
   LEFT JOIN public.versiones_master_v01 cv ON cv.version_id=c.version_id
   LEFT JOIN public.versiones_master_v01 vmodel ON vmodel.version_id=vm.version_id
   LEFT JOIN nv_models nm ON nm.brand=n.brand AND nm.label=n.version
-  LEFT JOIN s ON s.vin=n.vin AND s.op=n.op AND s.invoice=n.invoice
+  LEFT JOIN nv_sale_matches s ON s.nv_id=n.nv_id AND s.vin=n.vin AND s.op=n.op AND s.invoice=n.invoice
 ), line_roll AS (
   SELECT nv_id,count(DISTINCT vin) FILTER(WHERE recognized_sale_date IS NOT NULL)::int AS recognized_vins,
     jsonb_agg(to_jsonb(l)-'nv_id' ORDER BY to_jsonb(l)::text) AS lines
@@ -115,7 +139,7 @@ WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
 ), crm_refs AS (
   SELECT DISTINCT l.nv_id,b.crm_id::text AS legacy_crm_id,b.match_rule,b.vin
   FROM lines l JOIN public.crm_sales_vin_bridge_v01 b ON b.vin=l.vin
-    AND b.nro_operacion::text=l.op AND b.nro_factura::text=substring(l.invoice FROM '[0-9]+$')
+    AND b.nro_operacion::text=l.op AND b.nro_factura::text=l.recognized_invoice_number
   WHERE b.status='MATCHED' AND l.recognized_sale_date IS NOT NULL
 ), crm_roll AS (
   SELECT nv_id,jsonb_agg(to_jsonb(c)-'nv_id' ORDER BY legacy_crm_id,vin) AS legacy_crm_refs FROM crm_refs c GROUP BY nv_id
@@ -132,6 +156,11 @@ WITH n AS NOT MATERIALIZED (SELECT * FROM nv_input_v01), notes AS (
   SELECT DISTINCT n.nv_id,n.invoice,nc.credit_note,nc.fecha,nc.anulado
   FROM n JOIN nv_nc_identity nc ON n.customer=nc.customer AND nc.invoice_number=substring(n.invoice FROM '[0-9]+$')
   WHERE n.invoice IS NOT NULL
+  UNION
+  SELECT DISTINCT n.nv_id,l.recognized_invoice,nc.credit_note,nc.fecha,nc.anulado
+  FROM n JOIN lines l ON l.nv_id=n.nv_id AND l.vin=n.vin AND l.op=n.op AND l.invoice=n.invoice
+  JOIN nv_nc_identity nc ON n.customer=nc.customer AND nc.invoice_number=l.recognized_invoice_number
+  WHERE l.recognized_sale_date IS NOT NULL
 ), nc_roll AS (
   SELECT nv_id,jsonb_agg(to_jsonb(c)-'nv_id' ORDER BY invoice,credit_note,fecha) AS candidates FROM nc_refs c GROUP BY nv_id
 ), history AS (
@@ -165,6 +194,7 @@ SELECT n.nv_id,n.nv AS nota_de_venta,n.creation_serial AS fecha_creacion_origen,
     'lines',l.lines,'price_episodes',coalesce(pr.price_episodes,'[]'::jsonb),
     'forum_candidates',coalesce(f.candidates,'[]'::jsonb),'salesforce_candidates',coalesce(sf.candidates,'[]'::jsonb),
     'legacy_crm_refs',coalesce(crm.legacy_crm_refs,'[]'::jsonb),'credit_note_candidates',coalesce(nc.candidates,'[]'::jsonb),
+    'sales_recognition_authority','P1_SALES_CURRENT_CUT','sales_recognition_cutoff',$1::date,
     'external_link_authority','CANDIDATE_ONLY','historical_time_authority','FIRST_OBSERVED_NOT_EXACT_EVENT') AS facts,
   $1::date AS source_date,true AS observed_in_raw
 FROM notes n JOIN line_roll l USING(nv_id)

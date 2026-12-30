@@ -366,12 +366,13 @@ export async function refreshDerived({ sourceDates, pool = getAzurePool() }) {
     const [history]=await sql(client,`SELECT run_hash FROM public.nv_history_runs_v01
       WHERE source_to<=$1::date ORDER BY source_to DESC,created_at DESC LIMIT 1`,[cutoff]);
     const nvSignature=createHash('sha256').update(canonicalSignature).update(rvmCanonicalSignature)
-      .update(forumDataSignature).update(await fingerprint(client,['price_episode_canonico_v01','crm_sales_vin_bridge_v01']))
+      .update(forumDataSignature).update(forumSignature).update(await fingerprint(client,['price_episode_canonico_v01','crm_sales_vin_bridge_v01']))
       .update(history?.run_hash??'NO_HISTORY').update(sfNv.signature)
       .update(readFileSync(new URL('../lib/canonical/refresh-nota-venta-canonico-v01.js',import.meta.url)))
       .update(readFileSync(new URL('../lib/canonical/nota-venta-canonico-v01.sql',import.meta.url)))
       .update(readFileSync(new URL('../lib/canonical/nota-venta-source-v01.sql',import.meta.url)))
-      .update(readFileSync(new URL('../lib/canonical/nv-salesforce-candidates.js',import.meta.url))).digest('hex');
+      .update(readFileSync(new URL('../lib/canonical/nv-salesforce-candidates.js',import.meta.url)))
+      .update(readFileSync(new URL('../lib/canonical/nv-sales-recognition.js',import.meta.url))).digest('hex');
     await runStage(client, cutoff, 'nota_venta_canonica_v01', nvSignature,
       () => refreshNotaVentaCanonicoV01({cutoff,execute:(text,values)=>sql(client,text,values),
         historyRun:history?.run_hash??null,salesforce:sfNv}),{currentOnly:true});
