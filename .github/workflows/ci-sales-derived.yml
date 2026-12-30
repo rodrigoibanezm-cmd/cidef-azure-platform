@@ -26,6 +26,7 @@ on:
       - 'lib/canonical/nv-salesforce-candidates.js'
       - 'lib/canonical/nv-sales-recognition.js'
       - 'lib/canonical/nv-preview-query-guard.js'
+      - 'lib/canonical/nv-preview-impact.sql'
       - 'scripts/preview-nv-sales-reconciliation.js'
       - 'test/nv-canonical-postgres.test.js'
       - 'src/loaders/sales/import-notas-venta.js'

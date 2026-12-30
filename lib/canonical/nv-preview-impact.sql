@@ -2,25 +2,25 @@
 SELECT jsonb_build_object(
  'changes_by_creation_year',(SELECT coalesce(jsonb_agg(to_jsonb(t)),'[]'::jsonb) FROM (
    SELECT extract(year FROM n.fecha_creacion)::int AS year,
-      count(*) FILTER(WHERE n.recognized_vins>b.recognized_vins)::int AS gained_notes,
-      count(*) FILTER(WHERE n.recognized_vins<b.recognized_vins)::int AS lost_notes,
-      sum(n.recognized_vins-b.recognized_vins)::int AS net_vins
-   FROM public.nota_venta_canonica_v01 b JOIN nv_candidate_v01 n USING(nv_id)
-   WHERE b.observed_in_raw AND b.recognized_vins<>n.recognized_vins
+      count(*) FILTER(WHERE n.recognized_vins>coalesce(b.recognized_vins,0))::int AS gained_notes,
+      count(*) FILTER(WHERE n.recognized_vins<coalesce(b.recognized_vins,0))::int AS lost_notes,
+      sum(n.recognized_vins-coalesce(b.recognized_vins,0))::int AS net_vins
+   FROM nv_candidate_v01 n LEFT JOIN public.nota_venta_canonica_v01 b ON b.nv_id=n.nv_id AND b.observed_in_raw
+   WHERE b.recognized_vins<>n.recognized_vins
    GROUP BY 1 ORDER BY 1) t),
  'current_month',(SELECT to_jsonb(t) FROM (
-   SELECT count(*) FILTER(WHERE n.recognized_vins>b.recognized_vins)::int AS gained_notes,
-      count(*) FILTER(WHERE n.recognized_vins<b.recognized_vins)::int AS lost_notes,
-      coalesce(sum(n.recognized_vins-b.recognized_vins),0)::int AS net_vins
-   FROM public.nota_venta_canonica_v01 b JOIN nv_candidate_v01 n USING(nv_id)
-   WHERE b.observed_in_raw AND n.fecha_creacion>=date_trunc('month',$1::date)::date
+   SELECT count(*) FILTER(WHERE n.recognized_vins>coalesce(b.recognized_vins,0))::int AS gained_notes,
+      count(*) FILTER(WHERE n.recognized_vins<coalesce(b.recognized_vins,0))::int AS lost_notes,
+      coalesce(sum(n.recognized_vins-coalesce(b.recognized_vins,0)),0)::int AS net_vins
+   FROM nv_candidate_v01 n LEFT JOIN public.nota_venta_canonica_v01 b ON b.nv_id=n.nv_id AND b.observed_in_raw
+   WHERE n.fecha_creacion>=date_trunc('month',$1::date)::date
      AND n.fecha_creacion<=( $1::date )) t),
  'gains_by_match_rule',(SELECT coalesce(jsonb_agg(to_jsonb(t)),'[]'::jsonb) FROM (
    SELECT l->>'recognition_match_rule' AS rule,p.category,count(DISTINCT (n.nv_id,l->>'vin'))::int AS gained_links
-   FROM public.nota_venta_canonica_v01 b JOIN nv_candidate_v01 n USING(nv_id)
+   FROM nv_candidate_v01 n LEFT JOIN public.nota_venta_canonica_v01 b ON b.nv_id=n.nv_id AND b.observed_in_raw
    CROSS JOIN LATERAL jsonb_array_elements(n.facts->'lines') l
    JOIN nv_sales_link_input p ON p.source_id=l->>'recognized_sale_source_id' AND p.sale_date IS NOT NULL
-   WHERE b.observed_in_raw AND n.recognized_vins>b.recognized_vins
+   WHERE n.recognized_vins>coalesce(b.recognized_vins,0)
      AND l->>'recognized_sale_date' IS NOT NULL
      AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(b.facts->'lines') old
        WHERE old->>'vin'=l->>'vin' AND old->>'recognized_sale_date' IS NOT NULL)
@@ -28,9 +28,9 @@ SELECT jsonb_build_object(
  'lost_links_by_reason',(SELECT coalesce(jsonb_agg(to_jsonb(t)),'[]'::jsonb) FROM (
    WITH lost AS MATERIALIZED (
      SELECT DISTINCT b.nv_id,old->>'vin' AS vin,n.identity_status,n.sucursal_id
-     FROM public.nota_venta_canonica_v01 b JOIN nv_candidate_v01 n USING(nv_id)
+     FROM nv_candidate_v01 n LEFT JOIN public.nota_venta_canonica_v01 b ON b.nv_id=n.nv_id AND b.observed_in_raw
      CROSS JOIN LATERAL jsonb_array_elements(b.facts->'lines') old
-     WHERE b.observed_in_raw AND n.recognized_vins<b.recognized_vins
+     WHERE n.recognized_vins<coalesce(b.recognized_vins,0)
        AND old->>'recognized_sale_date' IS NOT NULL
        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(n.facts->'lines') new
          WHERE new->>'vin'=old->>'vin' AND new->>'recognized_sale_date' IS NOT NULL)
