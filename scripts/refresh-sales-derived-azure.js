@@ -9,6 +9,7 @@ import { publishDealerInventorySnapshot } from '../lib/data-floor/inventoryCerti
 import { refreshRvmCanonico } from '../lib/rvm/refresh-rvm-canonico.js';
 import { refreshDealerSellout } from '../lib/data-floor/refreshDealerSellout.js';
 import { validDate } from '../src/loaders/sales/source-io.js';
+import { refreshIncrementalSalesRawMirror } from '../src/loaders/sales/raw-mirror.js';
 import { syncVehiculosFromRvm } from '../src/loaders/sales/sync-vehiculos-rvm.js';
 import { publishCurrentDealerSellin, RAW_STATE_SIGNATURE_SQL } from '../src/loaders/sales/refresh.js';
 import { prepareSalesforceSnapshot, pushSalesforceSnapshot } from './publish-salesforce-snapshot.js';
@@ -390,8 +391,26 @@ export async function main(argv = process.argv.slice(2)) {
   const url = process.env.AZURE_DATABASE_URL;
   if (!url || new URL(url).hostname !== 'cidef-postgres-prod.postgres.database.azure.com')
     throw new Error('Production Azure PostgreSQL connection required');
-  try { return await refreshDerived({ sourceDates: values.dates.split(',') }); }
-  finally { await closeAzurePool(); }
+  try {
+    const derived = await refreshDerived({ sourceDates: values.dates.split(',') });
+    // Independent mirror: previous commercial stages have committed and released
+    // the SALES lock. On failure all completed work and mirror files are retained.
+    const stage = 'sales_raw_mirror_v01', date = derived.current_state_date;
+    const started = Date.now();
+    emit({ date, stage, status: 'RUNNING' });
+    try {
+      const result = await refreshIncrementalSalesRawMirror({ pool: getAzurePool(),
+        log: entry => emit({ date, stage, ...entry }) });
+      emit({ date, stage, status: result.pending ? 'COMPLETED' : 'SKIPPED',
+        elapsed_ms: Date.now()-started, result });
+      return { ...derived, stages: [...derived.stages, stage], mirror: result };
+    } catch (error) {
+      // Do not propagate provider or PostgreSQL error details containing PII.
+      const safe = [error?.code,error?.message].find(x => typeof x === 'string' && /^[A-Z0-9_]{1,80}$/.test(x)) || 'MIRROR_REFRESH_FAILED';
+      emit({ date, stage, status: 'FAILED', code: safe });
+      throw new Error('SALES_RAW_MIRROR_FAILED: ' + safe);
+    }
+  } finally { await closeAzurePool(); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

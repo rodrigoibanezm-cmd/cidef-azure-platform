@@ -155,3 +155,14 @@ test('closed sell-in snapshots are selected only when their closing cutoff is in
   assert.match(runner,/publishCurrentDealerSellin\(period, end, pool, client\)/);
   assert.match(runner,/JSON\.stringify\(incompleteSellin\)/);
 });
+
+
+test('Derivadas CLI runs the incremental mirror only after commercial stages finish', async () => {
+  const runner = await readFile(new URL('scripts/refresh-sales-derived-azure.js', root),'utf8');
+  const main = runner.slice(runner.indexOf('export async function main'));
+  assert.ok(main.indexOf('await refreshDerived(') < main.indexOf('await refreshIncrementalSalesRawMirror('));
+  assert.match(main,/sales_raw_mirror_v01/);
+  assert.match(main,/result.pending \? 'COMPLETED' : 'SKIPPED'/);
+  assert.match(main,/throw new Error\('SALES_RAW_MIRROR_FAILED:/);
+  assert.match(main,/finally \{ await closeAzurePool\(\); \}/);
+});

@@ -454,3 +454,7 @@ SQL-first SALES (2026-11-19): candidatos DEALERS y agrupaciones OWN_STORES está
 - 20:58 CL: se retira requisito token de cliente; cifrado y límite de un evento por run se mantienen. No activar sin autorización específica y llave válida de servidor. CI revisada pendiente.
 
 - 21:33 CL: captura abierta CI 52641619082 y smoke 52641619070 SUCCESS. Deploy 52644362415 revisión 119, secretRef configurado por Rodrigo y revisión 120 activa. P3 evento 36132 RECORDED, evidencia P1 evento 36131 (316 VIN propias al 29/12), persistencia cifrada AES-256-GCM y run_trace saneado comprobados. API activa; cliente ChatGPT necesita refresco/validación de llamada final. No cambios P1/P2.
+
+## SALES RAW espejo — integración Derivadas (30/12/2026)
+- Leer docs/SALES-RAW-MIRROR.md, sección actualización incremental. El Job existente ejecuta el espejo después de derivadas, libera lock comercial y reutiliza pool/Blob. SET ROLE sales_raw_mirror_owner en conexión desechable; sin nuevo secreto, grants, DDL o cambios a MCP RAW. La carga histórica manual queda disponible.
+- Compara metadata LIST de cuatro prefijos con manifiesto por clave/ETag/formato; solo candidatos nuevos/corregidos reciben HEAD/descarga, incluida llegada tardía o intradía. Logs stage sales_raw_mirror_v01; fallo no revierte etapas anteriores. No cambiar Data Admin: sales-runner.js hereda imagen del Job. Validar CI y publicar manualmente por digest solo con autorización; verificar identidad efectiva y datos reales posteriormente.

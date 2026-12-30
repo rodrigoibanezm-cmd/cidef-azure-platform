@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
 import pg from 'pg';
 import { SOURCE_PREFIXES } from '../src/loaders/sales/source-io.js';
-import { identifyMirrorSource, mirrorManifest, parseMirrorWorkbook, initializeMirror, mirrorFile, runSalesRawMirror } from '../src/loaders/sales/raw-mirror.js';
+import { identifyMirrorSource, mirrorManifest, parseMirrorWorkbook, initializeMirror, mirrorFile, runSalesRawMirror, refreshIncrementalSalesRawMirror } from '../src/loaders/sales/raw-mirror.js';
 
 const schema = 'sales_raw_mirror_v01';
 const date = '2026-12-10';
@@ -38,17 +38,18 @@ function workbook(index, newer = false) {
 }
 
 function fakeBlob() {
-  const blobs = new Map(), downloads = [];
+  const blobs = new Map(), downloads = [], heads = [];
   const add = (name, buffer, etag='v1') => blobs.set(name, { buffer, etag, lastModified: new Date('2026-12-10T12:00:00Z') });
   const container = {
     containerName: 'fixture',
     url: 'https://fixture.blob.core.windows.net/fixture',
     async *listBlobsFlat({prefix}) {
-      for (const name of blobs.keys()) if (name.startsWith(prefix)) yield {name};
+      for (const [name,x] of blobs) if (name.startsWith(prefix)) yield {name, properties:{etag:x.etag.replaceAll('"',''),contentLength:x.buffer.length,lastModified:x.lastModified}};
     },
     getBlobClient(name) {
       return {
         getProperties: async () => {
+          heads.push(name);
           const x = blobs.get(name);
           if (!x) throw Error('NOT_FOUND');
           return { etag: x.etag, contentLength: x.buffer.length, lastModified: x.lastModified };
@@ -62,7 +63,7 @@ function fakeBlob() {
       };
     },
   };
-  return { container, add, downloads };
+  return { container, add, downloads, heads };
 }
 
 test('manifest exact daily, historical variants and exclusions', async () => {
@@ -119,7 +120,7 @@ test('isolated PostgreSQL: complete field/row parity, idempotence, history, priv
     close = () => clientDb.close();
   }
   try {
-    const {container,add,downloads} = fakeBlob();
+    const {container,add,downloads,heads} = fakeBlob();
     const original = new Map();
     for (const [i,p] of SOURCE_PREFIXES.entries()) {
       const buffer = workbook(i); original.set(key(p),buffer); add(key(p),buffer);
@@ -205,6 +206,48 @@ test('isolated PostgreSQL: complete field/row parity, idempotence, history, priv
     await client.query(`GRANT USAGE ON SCHEMA ${schema} TO mirror_unprivileged`);
     await assert.rejects(initializeMirror(client),/MIRROR_ACCESS_NOT_PRIVATE/);
     await client.query(`REVOKE USAGE ON SCHEMA ${schema} FROM mirror_unprivileged`);
+    // Existing job identity switches to the provisioned owner, without touching
+    // grants. Include an authorized reader to test permission preservation.
+    await client.query('CREATE ROLE sales_raw_mirror_owner NOLOGIN');
+    for (const table of ['manifest','sheet','workbook','row_payload'])
+      await client.query(`ALTER TABLE ${schema}.${table} OWNER TO sales_raw_mirror_owner`);
+    await client.query(`ALTER VIEW ${schema}.source_rows OWNER TO sales_raw_mirror_owner`);
+    await client.query(`ALTER SCHEMA ${schema} OWNER TO sales_raw_mirror_owner`);
+    await client.query(`GRANT USAGE ON SCHEMA ${schema} TO mirror_unprivileged`);
+    await client.query(`GRANT SELECT ON ALL TABLES IN SCHEMA ${schema} TO mirror_unprivileged`);
+    const permissions = async () => (await client.query(`SELECT n.nspacl::text AS schema_acl,c.relname,c.relacl::text AS acl
+      FROM pg_namespace n JOIN pg_class c ON c.relnamespace=n.oid
+      WHERE n.nspname=$1 ORDER BY c.relname`,[schema])).rows;
+    const aclBefore = await permissions();
+    const released = [];
+    const pool = {connect: async () => ({query: (sql,params)=>client.query(sql,params),
+      release: destroy=>released.push(destroy)})};
+    const refresh = async () => {
+      try { return await refreshIncrementalSalesRawMirror({pool,container}); }
+      finally { await client.query('RESET ROLE'); }
+    };
+    // One correction + one late historical file + one intraday version. No
+    // historical HEAD requests, downloads or re-parsing of already loaded ETags.
+    const late = SOURCE_PREFIXES[0]+'20260813.xlsx';
+    const intraday = nv+'2026_12_10_2.xlsx';
+    add(late,original.get(key(SOURCE_PREFIXES[0])),'"v1"');
+    add(intraday,original.get(key(nv)));
+    add(nv+'2026_12_10_Sin_Dealers.xlsx',original.get(key(nv)));
+    const headsBefore=heads.length, downloadsBefore=downloads.length;
+    assert.deepEqual(await refresh(),{observed:7,unchanged:4,pending:3,CONTENT_REUSED:2,MIRRORED:1});
+    assert.equal(heads.length,headsBefore+3);
+    assert.deepEqual(new Set(downloads.slice(downloadsBefore)),new Set([late,intraday,key(nv)]));
+    assert.equal(await count('manifest'),9);
+    assert.deepEqual(await refresh(),{observed:7,unchanged:7,pending:0});
+    assert.equal(downloads.length,downloadsBefore+3);
+    assert.equal(heads.length,headsBefore+3);
+    // Bad workbook: prior completed manifests remain, connection discarded.
+    const corrupt = nv+'2026_12_11.xlsx';
+    add(corrupt,Buffer.from('bad workbook'));
+    await assert.rejects(refresh(),/MIRROR_NOT_XLSX/);
+    assert.equal(await count('manifest'),9);
+    assert.deepEqual(await permissions(),aclBefore);
+    assert.deepEqual(released,[true,true,true]);
     for (const name of sentinel) assert.deepEqual((await client.query('SELECT * FROM public.'+name)).rows,[{id:'NV-OLD',note:'unchanged'}]);
   } finally { await close(); }
 });

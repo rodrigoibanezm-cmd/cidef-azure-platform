@@ -141,3 +141,48 @@ repetición, cambios de esquema y recuperación de teléfono con notas
 existentes intactas. Comprueba aislamiento ACL y rollback; regresión del
 refresh existente. Sin credenciales Azure, deploy, datos reales ni escrituras
 productivas. Localmente se permite PGlite efímero; CI exige servidor PG 16.
+
+## Actualización incremental desde Data Admin (30/12/2026)
+
+El backfill manual registrado hasta el 28/12 dejó 281 claves en el espejo.
+El botón existente **Actualizar derivadas** ya invoca
+`scripts/refresh-sales-derived-azure.js --dates ...` con la imagen heredada
+del Job Azure `cidef-data-loader-job` (Data Admin: `sales-runner.js`, prepare/args).
+No se modifica el panel, endpoint, worker, cola, credenciales, plantilla ni
+se crea un Job. Dockerfile.sales-refresh ya copia src/loaders/sales.
+
+El CLI de Derivadas, después de finalizar todas las derivadas y liberar su lock,
+ejecuta el espejo como etapa independiente:
+
+- Reutiliza `AZURE_STORAGE_CONNECTION_STRING`, contenedor y
+  `AZURE_DATABASE_URL` del Job. Adquiere otro cliente del pool existente y
+  ejecuta `SET ROLE sales_raw_mirror_owner`, comprueba el rol y propiedad del
+  esquema provisionado. La conexión se destruye al finalizar, incluso en fallo.
+  No crea usuarios, secrets, tablas, esquemas ni cambia ACL. El usuario confirmó
+  previamente SET ROLE desde cidefadmin y el acceso MCP RAW; conservar permisos.
+- Lista únicamente metadata bajo los cuatro prefijos, compara cuenta, contenedor,
+  clave, ETag y formato contra el manifiesto en una consulta. No usa un watermark
+  de fecha: detecta archivos tardíos, versiones intradía y correcciones antiguas.
+  Solo candidatos nuevos/modificados reciben GET Properties y descarga If-Match.
+  LIST puede omitir comillas del ETag; comparación normalizada, HEAD conserva el
+  ETag original. Archivos ya registrados: cero HEAD, descargas o parseo.
+- Reutiliza transacción por archivo, lock propio, SHA-256 y deduplicación del
+  espejo. No actualiza las RAW vigentes, P1, canónico ni fuentes comerciales.
+- Stdout JSON: stage sales_raw_mirror_v01 RUNNING, MANIFEST (observed, unchanged,
+  pending), estado por candidato y COMPLETED/SKIPPED con conteos, o FAILED con
+  código sanitizado. El worker Data Admin recoge estos logs sin cambios. El
+  manifiesto propio es el ledger de archivos (no un nuevo ledger de etapas).
+  Fallo de espejo hace fallar el Job, pero no revierte derivadas ni archivos
+  previamente confirmados; reintentar omite archivos ya completados.
+- Una carga parcial por faltantes o archivos intradía no inventa cobertura
+  comercial. La lista se limita a formatos de nombre admitidos por el espejo,
+  independientemente del corte comercial seleccionado.
+
+Validación previa a activar: CI aislado, luego autorización separada para
+publicar imagen mediante Action manual publish-sales-derived-image.yml,
+fijar su digest únicamente en el Job existente. Verificar que la credencial
+real del Job (sin imprimirla) permite SET ROLE y leer Blob; no ampliar permisos
+si falla. No publicar ZIP Data Admin: hereda la imagen del Job. Una vez
+autorizada la actualización, ejecutar el botón, revisar logs y conciliar
+claves/ETags contra Blob. La ejecución de CI no ejecuta el Job productivo.
+Rollback: restaurar el digest anterior del Job; los datos del espejo quedan.

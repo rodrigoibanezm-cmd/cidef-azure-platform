@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import XLSX from 'xlsx';
-import { SOURCE_PREFIXES, validDate, inspectDay, withSourceContext, downloadBlobObject } from './source-io.js';
+import { SOURCE_PREFIXES, validDate, inspectDay, withSourceContext, downloadBlobObject, createContainer } from './source-io.js';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 const digest = value => sha(JSON.stringify(value));
@@ -213,8 +213,8 @@ export async function mirrorFile(client, container, file) {
   }
 }
 
-export async function runSalesRawMirror({ client, container, files, log = () => {} }) {
-  await initializeMirror(client);
+export async function runSalesRawMirror({ client, container, files, log = () => {}, initialize = true }) {
+  if (initialize) await initializeMirror(client);
   const result = {};
   for (const file of files) {
     const { status } = await mirrorFile(client, container, file);
@@ -222,4 +222,71 @@ export async function runSalesRawMirror({ client, container, files, log = () => 
     log({ date: file.date, source: file.prefix, status });
   }
   return result;
+}
+
+
+/** Daily discovery: list metadata only, compare once against the existing manifest.
+ * A late historical file or correction is eligible; there is no date watermark
+ * that could lose it. Already loaded ETags never trigger a HEAD or XLS download.
+ */
+export async function incrementalMirrorManifest(client, container) {
+  const account = new URL(container.url).hostname;
+  const { rows } = await client.query(`SELECT blob_key,etag,bytes::text
+    FROM ${schema}.manifest WHERE account=$1 AND container=$2 AND format=$3`,
+    [account, container.containerName, format]);
+  // Azure LIST may omit the surrounding quotes returned by GET Properties.
+  const etagKey = etag => etag.replace(/^"|"$/g, '');
+  const known = new Map(rows.map(r => [JSON.stringify([r.blob_key,etagKey(r.etag)]), Number(r.bytes)]));
+  const files = [];
+  let observed = 0;
+  for (const prefix of SOURCE_PREFIXES) {
+    for await (const blob of container.listBlobsFlat({ prefix })) {
+      const source = identifyMirrorSource(blob.name);
+      if (!source) continue;
+      const p = blob.properties;
+      if (!p?.etag || !Number.isSafeInteger(p.contentLength) || p.contentLength <= 0 || !p.lastModified)
+        throw Error('INVALID_MIRROR_SOURCE_METADATA');
+      observed++;
+      const identity = JSON.stringify([blob.name,etagKey(p.etag)]);
+      if (known.has(identity)) {
+        if (known.get(identity) !== p.contentLength) throw Error('MIRROR_MANIFEST_CONFLICT');
+        continue;
+      }
+      // Only changed/new files need the authoritative properties/ETag used
+      // by the existing conditional downloader and historical manifest.
+      const latest = await container.getBlobClient(blob.name).getProperties();
+      if (!latest.etag || etagKey(latest.etag) !== etagKey(p.etag) ||
+          latest.contentLength !== p.contentLength || !latest.lastModified)
+        throw Error('MIRROR_SOURCE_CHANGED_DURING_LIST');
+      files.push({ Key: blob.name, ETag: latest.etag, LastModified: latest.lastModified,
+        size: latest.contentLength, ...source });
+    }
+  }
+  if (!observed) throw Error('NO_MIRROR_SOURCES');
+  files.sort((a,b) => a.date.localeCompare(b.date) || a.Key.localeCompare(b.Key));
+  return { files, observed, unchanged: observed-files.length };
+}
+
+/** Existing Job connection, switched only on a separate disposable client.
+ * This automatic path requires the provisioned owner/schema; no DDL or grants.
+ */
+export async function refreshIncrementalSalesRawMirror({ pool, container = createContainer(), log = () => {} }) {
+  const client = await pool.connect();
+  try {
+    await client.query('SET ROLE sales_raw_mirror_owner');
+    const { rows: [access] } = await client.query(
+      `SELECT r.rolname='sales_raw_mirror_owner' AND n.nspowner=r.oid
+        AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls
+          OR pg_has_role(r.oid,'pg_read_all_data','MEMBER')
+          OR pg_has_role(r.oid,'pg_write_all_data','MEMBER')) AS allowed
+        FROM pg_roles r JOIN pg_namespace n ON n.nspname=$1 WHERE r.rolname=current_user`, [schema]);
+    if (!access?.allowed) throw Error('MIRROR_OWNER_REQUIRED');
+    const { files, observed, unchanged } = await incrementalMirrorManifest(client, container);
+    log({ status: 'MANIFEST', observed, unchanged, pending: files.length });
+    const result = await runSalesRawMirror({ client, container, files, log, initialize: false });
+    return { observed, unchanged, pending: files.length, ...result };
+  } finally {
+    // Never return a connection with changed role (or failed transaction) to the pool.
+    client.release(true);
+  }
 }
